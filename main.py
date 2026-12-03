@@ -116,7 +116,8 @@ from jarvis.stats.matchup_history import imported_matchups, combined_matchup_cou
 from jarvis.stats.matchup_debug import format_matchup_diversity_debug
 from jarvis.stats.golf_reshuffle import (
     ensure_golf_tables, available_credits, credit_balances, eligible_champions,
-    valid_golf_choices, satisfies_golf_choices, adjust_credits, claim_credit, refund_credit,
+    valid_golf_choices, satisfies_golf_choices, sample_locked_golf_splits,
+    adjust_credits, claim_credit, refund_credit,
 )
 from jarvis.stats.team_fairness import (
     candidate_pair_target_penalty as _nt_candidate_pair_target_penalty,
@@ -16750,7 +16751,14 @@ async def _run_next_teams_roll(channel, key: tuple[int, int], *, commit_pending:
         return False
 
     def _iter_candidates():
-        if n <= EXHAUSTIVE_N_MAX:
+        if n > EXHAUSTIVE_N_MAX and golf_constraints:
+            # Large-lobby sampling explicitly obeys the three locked choices.
+            yield from sample_locked_golf_splits(
+                active, big_size, golf_constraints['champion'],
+                golf_constraints['teammate'], golf_constraints['opponent'],
+                max_candidates=RAND_CANDIDATES_K,
+            )
+        elif n <= EXHAUSTIVE_N_MAX:
             yield from _iter_splits_exhaustive(active, big_size)
         else:
             seen_sets = set()
@@ -16762,7 +16770,7 @@ async def _run_next_teams_roll(channel, key: tuple[int, int], *, commit_pending:
                 team_b = frozenset(p for p in active if p not in team_a)
                 yield team_a, team_b
 
-    def _build_top_heap(*, enforce_pair_lock: bool):
+    def _build_top_heap(*, enforce_pair_lock: bool, enforce_low_team_protection: bool = True):
         best_heap = []
         scored_candidates = []
         heap_i = 0
@@ -16786,7 +16794,7 @@ async def _run_next_teams_roll(channel, key: tuple[int, int], *, commit_pending:
             low_team = None
             if len(team_a) != len(team_b):
                 low_team = team_a if len(team_a) < len(team_b) else team_b
-                if LOWTEAM_USE_HARD_PROTECTION and len(eligible_low) >= len(low_team):
+                if enforce_low_team_protection and LOWTEAM_USE_HARD_PROTECTION and len(eligible_low) >= len(low_team):
                     if any(p in protected_low for p in low_team):
                         continue
 
@@ -16939,6 +16947,11 @@ async def _run_next_teams_roll(channel, key: tuple[int, int], *, commit_pending:
     pair_lock_enforced = bool(hard_locked_pairs)
     best_heap, scored_candidates = _build_top_heap(enforce_pair_lock=pair_lock_enforced)
 
+    if not best_heap and pair_lock_enforced and golf_constraints:
+        # A paid reshuffle must honour the selected players, not veto them
+        # because historical teammate rates exceed a hard threshold.
+        best_heap, scored_candidates = _build_top_heap(enforce_pair_lock=False)
+
     if not best_heap and pair_lock_enforced and not golf_constraints:
         session.pair_lock_47_disabled = True
         session.pair_lock_47_disabled_lobby = tuple(sorted(active))
@@ -16950,9 +16963,16 @@ async def _run_next_teams_roll(channel, key: tuple[int, int], *, commit_pending:
         except Exception:
             pass
 
+    if not best_heap and golf_constraints:
+        # Odd lobby low-team protection can conflict with locked selections.
+        # Retain normal low-team scoring, but relax the hard protection veto.
+        best_heap, scored_candidates = _build_top_heap(
+            enforce_pair_lock=False, enforce_low_team_protection=False,
+        )
+
     if not best_heap:
         await channel.send(
-            "No eligible team combination satisfies the golf selections and current hard restrictions."
+            "No distinct team combination could be generated for these selections."
             if golf_constraints else "Unable to generate a team split. Try again."
         )
         return False
