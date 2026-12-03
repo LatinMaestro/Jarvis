@@ -3,6 +3,7 @@
 No fairness scores are changed here. All SQL values are parameterized.
 """
 import sqlite3
+import random
 
 
 def ensure_golf_tables(conn):
@@ -92,3 +93,29 @@ def refund_credit(conn, guild_id, season_id, player_uid):
         WHERE guild_id=? AND season_id=? AND player_uid=? AND spent>0""",
         (int(guild_id), int(season_id), int(player_uid)))
     conn.commit()
+
+def sample_locked_golf_splits(active_players, big_size, champion, teammate, opponent,
+                              max_candidates=1400, *, rng=None):
+    """Sample *valid* team splits for large lobbies, rather than hoping random
+    unconstrained splits happen to contain all three golf selections.
+
+    Champion/teammate always occupy team A; the opponent is on team B.
+    Team A has big_size members, as in the normal random candidate generator.
+    """
+    if not valid_golf_choices(active_players, champion, teammate, opponent):
+        return
+    active = list(dict.fromkeys(active_players))
+    free = [p for p in active if p not in (champion, teammate, opponent)]
+    if big_size < 2 or big_size > len(active) - 1:
+        return
+    needed = big_size - 2
+    if needed > len(free):
+        return
+    rng = rng or random
+    seen = set()
+    for _ in range(max(1, int(max_candidates))):
+        team_a = frozenset((champion, teammate, *rng.sample(free, needed)))
+        if team_a in seen:
+            continue
+        seen.add(team_a)
+        yield team_a, frozenset(p for p in active if p not in team_a)

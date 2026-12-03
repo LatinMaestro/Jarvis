@@ -4,7 +4,7 @@ import unittest
 from jarvis.stats.golf_reshuffle import (
     ensure_golf_tables, adjust_credits, available_credits, credit_balances,
     eligible_champions, claim_credit, refund_credit, valid_golf_choices,
-    satisfies_golf_choices,
+    satisfies_golf_choices, sample_locked_golf_splits,
 )
 
 
@@ -99,13 +99,40 @@ class GolfReshuffleTests(unittest.TestCase):
         self.assertIn("matchup_key(team_a, team_b) == matchup_key(old_a, old_b)", source)
         self.assertIn("if golf_constraints:", source)
 
-    def test_golf_constraints_do_not_auto_disable_hard_pair_lock(self):
+    def test_golf_hard_pair_lock_relaxes_without_disabling_normal_rules(self):
         from pathlib import Path
         source = (Path(__file__).resolve().parents[1] / "main.py").read_text()
-        self.assertIn(
-            "if not best_heap and pair_lock_enforced and not golf_constraints:",
-            source,
-        )
+        self.assertIn("if not best_heap and pair_lock_enforced and golf_constraints:", source)
+        self.assertIn("if not best_heap and pair_lock_enforced and not golf_constraints:", source)
+        self.assertIn("enforce_pair_lock=False, enforce_low_team_protection=False", source)
+        self.assertIn("sample_locked_golf_splits(", source)
+
+    def test_large_lobby_samples_always_satisfy_locks(self):
+        active = [f"u{i}" for i in range(1, 21)]
+        splits = list(sample_locked_golf_splits(
+            active, 10, "u1", "u2", "u3", max_candidates=1400,
+        ))
+        self.assertGreater(len(splits), 1)
+        for team_a, team_b in splits:
+            self.assertEqual((len(team_a), len(team_b)), (10, 10))
+            self.assertEqual(team_a | team_b, set(active))
+            self.assertTrue(satisfies_golf_choices(
+                team_a, team_b, "u1", "u2", "u3"
+            ))
+
+    def test_odd_large_lobby_respects_team_sizes(self):
+        active = [f"u{i}" for i in range(1, 18)]
+        splits = list(sample_locked_golf_splits(
+            active, 9, "u1", "u2", "u3", max_candidates=80,
+        ))
+        self.assertTrue(splits)
+        self.assertTrue(all(len(a) == 9 and len(b) == 8 for a, b in splits))
+
+    def test_invalid_large_lobby_golf_selections_produce_no_candidates(self):
+        active = [f"u{i}" for i in range(1, 18)]
+        self.assertEqual(list(sample_locked_golf_splits(
+            active, 9, "u1", "u1", "u3"
+        )), [])
 
 if __name__ == "__main__":
     unittest.main()
