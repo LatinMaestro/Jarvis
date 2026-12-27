@@ -6,10 +6,12 @@ import tarfile
 import threading
 import time
 import urllib.request
+import wave
 from pathlib import Path
 
 import numpy as np
 
+from . import night
 from .config import MODELS_DIR
 from .phrases import requested_length
 
@@ -21,6 +23,7 @@ WINDOW = 4.0  # Seconds of sound the detector looks at.
 STEP = 0.5
 AFTER = 2.0  # Keep listening this long after "Jarvis, clip", to catch "the last two minutes".
 QUIET = 0.003
+VOICES_FOLDER = "Request voices"
 _RELEASES = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
 
 
@@ -154,12 +157,12 @@ class Listener:
                 spotter.feed(np.zeros(int(0.2 * RATE), np.float32))
 
     def _heard(self, samples, delay):
-        self._jobs.put((samples, time.monotonic() - delay))
+        self._jobs.put((self.name, samples, time.monotonic() - delay))
 
 
 def handle_requests(recogniser, jobs, config, on_request):
     while True:
-        samples, spoken_at = jobs.get()
+        source, samples, spoken_at = jobs.get()
         try:
             seconds = requested_length(recogniser.text(samples), config.default_seconds, config.max_seconds)
         except Exception:
@@ -167,6 +170,24 @@ def handle_requests(recogniser, jobs, config, on_request):
             seconds = config.default_seconds
         if on_request(seconds, spoken_at):
             log.info("Heard a clip request: last %s seconds", seconds)
+        if config.save_request_voices:
+            try:
+                save_voice(samples, source, seconds, config.clips_folder)
+            except OSError as error:
+                log.warning("Could not keep the voice of that request: %s", error)
+
+
+def save_voice(samples, source, seconds, clips_folder):
+    """Keep the few seconds around a request, so the detector can be tuned to the group's voices later."""
+    now = time.time()
+    folder = night.folder_for(Path(clips_folder) / VOICES_FOLDER, now)
+    folder.mkdir(parents=True, exist_ok=True)
+    name = time.strftime(f"%H-%M-%S {source} {seconds}s.wav", time.localtime(now))
+    with wave.open(str(folder / name), "wb") as file:
+        file.setnchannels(1)
+        file.setsampwidth(2)
+        file.setframerate(RATE)
+        file.writeframes((np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes())
 
 
 def to_mono_16k(data):

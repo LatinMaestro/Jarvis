@@ -1,4 +1,4 @@
-"""Upload clips to the league's YouTube channel as unlisted videos and add them to one unlisted playlist."""
+"""Upload videos to the league's YouTube channel as unlisted, and add them to one unlisted playlist."""
 
 import json
 import logging
@@ -15,6 +15,8 @@ PLAYLIST_NAME = "Jarvis Clips"
 _SCOPES = ["https://www.googleapis.com/auth/youtube"]
 _API = "https://www.googleapis.com/youtube/v3/"
 _UPLOAD = "https://www.googleapis.com/upload/youtube/v3/videos"
+_LONGEST_UNVERIFIED = 15 * 60
+_TRIES = 6
 
 
 class YouTubeError(Exception):
@@ -73,6 +75,8 @@ class Client:
             raise YouTubeError("YouTube sign-in has expired. Run youtube.bat again.") from error
         except (GoogleAuthError, requests.RequestException) as error:
             raise ConnectionProblem(f"No connection to YouTube ({type(error).__name__}).") from error
+        if response.status_code >= 500:
+            raise ConnectionProblem(f"YouTube is having trouble (error {response.status_code}).")
         if not response.ok:
             try:
                 reason = response.json()["error"]["message"]
@@ -104,14 +108,7 @@ class Client:
             # YouTube makes uploads public unless told otherwise.
             "status": {"privacyStatus": "unlisted", "selfDeclaredMadeForKids": False},
         }
-        for attempt in range(3):
-            try:
-                video = self._upload_once(path, body)
-                break
-            except ConnectionProblem:
-                if attempt == 2:
-                    raise
-                time.sleep(10 * (attempt + 1))
+        video = self._send_file(path, body)
         link = f"https://youtu.be/{video['id']}"
         privacy = video["status"]["privacyStatus"]
         if privacy != "unlisted":
@@ -126,14 +123,44 @@ class Client:
             log.warning("The video is up but could not be added to the playlist. %s", error)
         return link
 
-    def _upload_once(self, path, body):
+    def check_length(self, seconds):
+        """YouTube rejects videos over 15 minutes until the channel's phone number is confirmed."""
+        if seconds < _LONGEST_UNVERIFIED:
+            return
+        channel = self.call("GET", "channels", part="status", mine="true")["items"][0]
+        if channel["status"].get("longUploadsStatus") != "allowed":
+            raise YouTubeError(
+                "This video is over 15 minutes, which YouTube only allows once the channel has confirmed a phone number. "
+                "Signed in as the league account, do that at https://www.youtube.com/verify and then run this again."
+            )
+
+    def _send_file(self, path, body):
+        """Upload in one go, and carry on from the same place if the connection drops."""
         size = path.stat().st_size
         started = self._send(
             "POST", _UPLOAD, params={"uploadType": "resumable", "part": "snippet,status"}, json=body, timeout=30,
             headers={"X-Upload-Content-Type": "video/mp4", "X-Upload-Content-Length": str(size)},
         )
-        with open(path, "rb") as handle:
-            return self._send(
-                "PUT", started.headers["Location"], data=handle, timeout=(30, 600),
-                headers={"Content-Type": "video/mp4", "Content-Length": str(size)},
-            ).json()
+        address = started.headers["Location"]
+        for attempt in range(_TRIES):
+            try:
+                sent = 0
+                if attempt:
+                    reply = self._send("PUT", address, timeout=30, allow_redirects=False,
+                                       headers={"Content-Length": "0", "Content-Range": f"bytes */{size}"})
+                    if reply.status_code != 308:
+                        return reply.json()
+                    # YouTube answers with the bytes it has, such as "bytes=0-524287", or nothing if it has none.
+                    sent = int(reply.headers.get("Range", "bytes=0--1").split("-", 1)[1]) + 1
+                with open(path, "rb") as handle:
+                    handle.seek(sent)
+                    return self._send(
+                        "PUT", address, data=handle, timeout=(30, 600), allow_redirects=False,
+                        headers={"Content-Type": "video/mp4", "Content-Length": str(size - sent),
+                                 "Content-Range": f"bytes {sent}-{size - 1}/{size}"},
+                    ).json()
+            except ConnectionProblem as error:
+                if attempt == _TRIES - 1:
+                    raise
+                log.warning("%s Carrying on in a moment.", error)
+                time.sleep(5 * 2**attempt)

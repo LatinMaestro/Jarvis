@@ -37,6 +37,10 @@ def _length(words):
         return 90
     if re.match(r"((a|whole|full) )*minute\b", text):
         return 60
+    if re.match(r"(a )?couple (of )?min", text):
+        return 120
+    if re.match(r"(two|2) (and a half min|minutes and a half\b)", text):
+        return 150
     value, used = _number(words)
     if value is None:
         return None
@@ -45,7 +49,7 @@ def _length(words):
     return value * 60 if unit.startswith("min") else value
 
 
-def requested_length(text, default_seconds=30, max_seconds=120):
+def requested_length(text, default_seconds=30, max_seconds=180):
     """Return the clip length asked for in `text`, which may mix several voices.
 
     Only a length after "last" counts, because "thirty seconds left" is ordinary talk in a match.

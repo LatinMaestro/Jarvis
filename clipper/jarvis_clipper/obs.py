@@ -6,6 +6,7 @@ import json
 import threading
 import time
 import uuid
+from pathlib import Path
 
 import websocket
 
@@ -92,10 +93,42 @@ class Obs:
         except ObsRefused:
             return False  # The current profile has no replay buffer.
 
-    def ensure_recording(self):
+    def recording(self):
+        return self.call("GetRecordStatus")["outputActive"]
+
+    def start_full_recording(self):
+        """Record the whole session to one file. Leaves a recording that is already running alone."""
+        if self.recording():
+            return
+        self.call("StartRecord")
+        for _ in range(40):
+            if self.recording():
+                return
+            time.sleep(0.25)
+        raise ObsError("OBS could not start recording. Check for an error message in OBS.")
+
+    def stop_full_recording(self):
+        """Stop recording and return the finished file's path."""
+        return self.call("StopRecord")["outputPath"]
+
+    def recording_position(self):
+        """Return (file, seconds into it) for this moment of the full recording, or None if it is not running."""
+        status = self.call("GetRecordStatus")
+        if not status["outputActive"]:
+            return None
+        folder = Path(self.call("GetRecordDirectory")["recordDirectory"])
+        files = [file for file in folder.glob("*.mkv") if not file.name.startswith("Replay")]
+        if not files:
+            return None
+        # OBS names files after the time they started, so the newest sorts last.
+        return max(files), status["outputDuration"] / 1000
+
+    def ensure_replay(self):
         """Make sure our profile is active and the replay buffer is running. Safe to call repeatedly."""
         if self.replay_active():
             return
+        if self.recording() and self.call("GetProfileList")["currentProfileName"] != PROFILE:
+            raise ObsError("OBS is already recording with another profile. Stop that recording and it will switch over.")
         for kind, current in (("SceneCollection", "sceneCollection"), ("Profile", "profile")):
             listing = self.call(f"Get{kind}List")
             if PROFILE not in listing[f"{current}s"]:
@@ -143,6 +176,8 @@ def set_up(obs, buffer_seconds, encoder, folder, use_mic=True):
         ("SimpleOutput", "RecRB"): "true",
         ("SimpleOutput", "RecRBTime"): str(buffer_seconds),
         ("SimpleOutput", "RecRBSize"): "2048",
+        ("SimpleOutput", "RecRBPrefix"): "Replay",
+        ("Output", "FilenameFormatting"): "%CCYY-%MM-%DD %hh-%mm-%ss",
     }
     for (category, name), value in settings.items():
         obs.call(

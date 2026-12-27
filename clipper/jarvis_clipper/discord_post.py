@@ -46,12 +46,3 @@ def post(webhook_url, text, file=None):
         if attempt < 3:
             time.sleep(2 ** attempt)
     raise DiscordError(f"Could not post to Discord: {problem}.")
-
-
-def edit(webhook_url, message_id, text):
-    try:
-        response = requests.patch(f"{webhook_url}/messages/{message_id}", json={"content": text}, timeout=30)
-    except requests.RequestException as error:
-        raise DiscordError(f"Could not add the YouTube link: no connection ({type(error).__name__}).") from None
-    if not response.ok:
-        raise DiscordError(f"Could not add the YouTube link: error {response.status_code}.")

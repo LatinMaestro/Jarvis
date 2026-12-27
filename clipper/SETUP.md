@@ -1,6 +1,6 @@
 # Setting up Jarvis Clips
 
-Do parts 1 and 2 to get clips in Discord. Part 3 adds YouTube. Everything here is free.
+Do parts 1 and 2 to get clips in Discord. Part 3 adds the end-of-night YouTube video. Everything here is free.
 
 ## Part 1: get the PC ready
 
@@ -24,10 +24,24 @@ Setup adds a separate OBS profile and scene collection, both named **Jarvis Clip
 ## Every time you play
 
 1. Open OBS, Discord and Marvel Rivals.
-2. Double-click `start.bat` and leave its window open.
-3. Say "Jarvis, clip that". You hear a short beep when it catches a request, and the clip appears in the channel once it has uploaded.
+2. Double-click `start.bat` and leave its window open. OBS starts recording the whole session by itself, so you do not need to press **Start Recording**.
+3. When someone says "Jarvis, clip that", you hear a short beep. That moment is saved in the night's folder straight away, with the game and call sound, and posted in the clips channel.
 
-You can also press Enter in the clipper's window to clip the last 30 seconds. Close the window to stop.
+You can also press Enter in the clipper's window to clip the last 30 seconds.
+
+**When you finish for the night**
+
+1. Close the game and the clipper's window. In OBS, press **Stop Recording**, then close OBS.
+2. Double-click `end-of-night.bat`. It joins that night's clips in order into one video, uploads it to YouTube as unlisted, and posts the link in the clips channel. Leave its window open until it says **Done**.
+
+- **Where the clips are:** `Videos\Jarvis Clips`, in a folder named after the date the night started. A session that runs past midnight stays in one folder.
+- **To leave a clip out:** delete it from that folder before you run `end-of-night.bat`.
+- **Overlapping clips:** if two clips cover the same moment, the video shows it once.
+- **If a clip could not be saved live:** `end-of-night.bat` cuts it from the full recording.
+- **If the upload fails:** double-click it again. It does not join the clips a second time.
+- **Without YouTube:** it still makes the video, and saves it in the night's folder.
+
+**Disk space.** The recordings of the whole session are in `Videos\Jarvis Clips\Full recordings`. Expect very roughly 10 to 25 GB an hour. Nothing deletes them for you, so clear out old ones once you have the night's video. The clipper warns you when less than 100 GB is free. To save clips without recording the whole session, set `record_whole_session = false` in `config.toml`.
 
 ## Part 3: link the league's YouTube channel
 
@@ -37,22 +51,23 @@ You do this once. It takes about 15 minutes.
 
 1. Create a new Google account just for the league at <https://accounts.google.com/signup>. You choose the password.
 2. Signed in as that account, open <https://www.youtube.com>, click the profile picture and choose **Create a channel**.
+3. Open <https://www.youtube.com/verify> and confirm a phone number. YouTube refuses videos over 15 minutes until you do this, and a whole night of clips can be longer than that.
 
 **Let the clipper upload to it**
 
-3. Still signed in as the league account, open <https://console.cloud.google.com/projectcreate>, name the project `Jarvis Clips` and create it. It does not need a payment card.
-4. Open <https://console.cloud.google.com/apis/library/youtube.googleapis.com>, check that the Jarvis Clips project is selected at the top, and click **Enable**.
-5. Open <https://console.cloud.google.com/auth/overview> and click **Get started**. Use `Jarvis Clips` as the app name, the league account's email for both email boxes, and **External** as the audience.
-6. Open **Branding**, fill in these three boxes and save:
+4. Still signed in as the league account, open <https://console.cloud.google.com/projectcreate>, name the project `Jarvis Clips` and create it. It does not need a payment card.
+5. Open <https://console.cloud.google.com/apis/library/youtube.googleapis.com>, check that the Jarvis Clips project is selected at the top, and click **Enable**.
+6. Open <https://console.cloud.google.com/auth/overview> and click **Get started**. Use `Jarvis Clips` as the app name, the league account's email for both email boxes, and **External** as the audience.
+7. Open **Branding**, fill in these three boxes and save:
    - Application home page: `https://github.com/LatinMaestro/Jarvis/tree/main/clipper`
    - Privacy policy link: `https://github.com/LatinMaestro/Jarvis/blob/main/clipper/PRIVACY.md`
    - Authorised domains: `github.com`
-7. Open **Audience**, click **Publish app** and confirm. This does not make any video public. It stops Google from ending the sign-in every 7 days.
-8. Open **Clients > Create client**, choose **Desktop app**, and click **Create**. Click **Download JSON** straight away, because Google only offers it once. Move that file into the `clipper` folder. Do not share it.
-9. Double-click `youtube.bat` and sign in as the league account. Google warns that it has not verified the app, which is expected for your own tool. Click **Advanced**, then **Go to Jarvis Clips**, and allow access.
-10. The window shows a playlist link. Post it in the clips channel and pin it.
+8. Open **Audience**, click **Publish app** and confirm. This does not make any video public. It stops Google from ending the sign-in every 7 days.
+9. Open **Clients > Create client**, choose **Desktop app**, and click **Create**. Click **Download JSON** straight away, because Google only offers it once. Move that file into the `clipper` folder. Do not share it.
+10. Double-click `youtube.bat` and sign in as the league account. Google warns that it has not verified the app, which is expected for your own tool. Click **Advanced**, then **Go to Jarvis Clips**, and allow access.
+11. The window shows a playlist link. Post it in the clips channel and pin it.
 
-New clips are now uploaded as **unlisted** videos and added to that playlist. The boys need no login. Anyone with a link can watch, and the videos do not appear in search or on the channel page.
+Each night's video is now uploaded as **unlisted** and added to that playlist. The boys need no login. Anyone with a link can watch, and the videos do not appear in search or on the channel page.
 
 If **Publish app** stays greyed out, add the league account under **Audience > Test users** and carry on. Everything works, but you have to run `youtube.bat` again every 7 days.
 
@@ -68,9 +83,16 @@ Double-click `check.bat` first. It tests each part and says what to fix.
 | No game or call sound, or a silent bar in OBS | Open Rivals and Discord, then run `setup.bat` again. |
 | It misses requests | Say "Jarvis, clip that" in one go. If people were shouting over it, say it again. |
 | It makes clips nobody asked for | In `config.toml`, raise `sensitivity_threshold` a little, such as from 0.5 to 0.6. |
-| It ignores a second request | It waits 30 seconds after each clip, so several people asking makes one clip. Change `cooldown_seconds` in `config.toml`. |
+| It ignores a second request | It waits 30 seconds after each clip, so several people asking makes one clip. Asking for a longer clip still works. Change `cooldown_seconds` in `config.toml`. |
 | The clip is 30 seconds when someone asked for longer | The length was drowned out by other voices, so it used the usual length. |
 | A clip has your voice while you were muted | OBS records your mic even when Discord mutes it. Mute the mic in OBS too. |
-| Clips look soft in Discord | Discord limits files to 20 MB on servers without boosts. The YouTube copy and the one in `Videos\Jarvis Clips` are full quality. On a boosted server, raise `upload_limit_mb` in `config.toml`. |
+| You do not want clips posted in Discord | Set `post_clips_to_discord = false` in `config.toml`. They are still saved for the night's video. |
+| Clips look soft in Discord | Discord limits files to 20 MB on servers without boosts. The copy in `Videos\Jarvis Clips` is full quality. On a boosted server, raise `upload_limit_mb` in `config.toml`. |
 
-Full-quality clips stay in `Videos\Jarvis Clips` until you delete them.
+Full-quality clips and night videos stay in `Videos\Jarvis Clips` until you delete them.
+
+## Making it better at hearing your group
+
+Each time it catches a request, it also saves the few seconds of voice around it in `Videos\Jarvis Clips\Request voices`. Those files stay on your PC. They are short recordings of the boys talking, so only send them to someone you trust to tune the detector. Files named `call` are from the call and `mic` is you. To turn this off, set `save_request_voices = false` in `config.toml`.
+
+It cannot save requests it missed. If someone says it and nothing happens, note roughly when.

@@ -3,14 +3,15 @@ import tempfile
 import threading
 import unittest
 import wave
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
 
 import numpy as np
 
-from jarvis_clipper import config, discord_post, speech, video, youtube
-from jarvis_clipper.__main__ import COMMANDS_FILE, Clipper
+from jarvis_clipper import config, discord_post, night, obs, speech, video, youtube
+from jarvis_clipper.__main__ import COMMANDS_FILE, Clipper, FullRecording
 from jarvis_clipper.phrases import requested_length
 
 HOOK = "https://discord.com/api/webhooks/123/abc-DEF_1"
@@ -27,7 +28,10 @@ class LengthTests(unittest.TestCase):
             "Jarvis, clip the last half a minute": 30,
             "Jarvis, clip the last minute and a half": 90,
             "Jarvis, clip the last two minutes": 120,
-            "Jarvis, clip the last 10 minutes": 120,
+            "Jarvis, clip the last two and a half minutes": 150,
+            "Jarvis, clip the last couple of mins": 120,
+            "Jarvis, clip the last 3 minutes": 180,
+            "Jarvis, clip the last 10 minutes": 180,
             "Service tip for last 20": 20,
             "Thirty seconds left, hold them off. Jarvis, clip that": 30,
             "Two minutes to go. Jarvis, clip that": 30,
@@ -38,7 +42,7 @@ class LengthTests(unittest.TestCase):
     def test_every_sample_command_works(self):
         lines = COMMANDS_FILE.read_text(encoding="utf-8").splitlines()
         samples = [line.split('"')[1] for line in lines if line.startswith("> ")]
-        self.assertEqual([requested_length(sample) for sample in samples], [30, 15, 60, 120])
+        self.assertEqual([requested_length(sample) for sample in samples], [30, 15, 60, 120, 180])
         self.assertLess(sum(len(line) + 1 for line in lines), 2000)  # Discord's message limit.
 
 
@@ -154,17 +158,21 @@ class ConfigTests(unittest.TestCase):
 
 
 class YouTubeTests(unittest.TestCase):
-    def client(self, privacy="unlisted"):
+    def client(self, *replies, privacy="unlisted"):
+        """A client whose file uploads get `replies` in turn, ending with success."""
         client = youtube.Client.__new__(youtube.Client)
         client._playlist = "PL1"
         client.sent = []
+        done = mock.Mock(status_code=200, headers={"Location": "https://upload.example/1"})
+        done.json.return_value = {"id": "abc", "status": {"privacyStatus": privacy}}
+        replies = list(replies)
 
         def send(method, url, **options):
-            client.sent.append((method, url, options.get("json")))
-            if method == "PUT":
-                options["data"].read()
-            reply = mock.Mock(headers={"Location": "https://upload.example/1"})
-            reply.json.return_value = {"id": "abc", "status": {"privacyStatus": privacy}}
+            data = options.get("data")
+            client.sent.append((method, options.get("json"), data and data.read()))
+            reply = replies.pop(0) if method == "PUT" and replies else done
+            if isinstance(reply, Exception):
+                raise reply
             return reply
 
         client._send = send
@@ -173,32 +181,117 @@ class YouTubeTests(unittest.TestCase):
     def test_uploads_as_unlisted_and_adds_to_the_playlist(self):
         client = self.client()
         self.assertEqual(client.upload(Path(__file__), "Clip"), "https://youtu.be/abc")
-        self.assertEqual(client.sent[0][2]["status"]["privacyStatus"], "unlisted")
-        self.assertEqual(client.sent[2][2]["snippet"]["playlistId"], "PL1")
+        self.assertEqual(client.sent[0][1]["status"]["privacyStatus"], "unlisted")
+        self.assertEqual(client.sent[2][1]["snippet"]["playlistId"], "PL1")
 
     def test_complains_if_youtube_does_not_make_it_unlisted(self):
         with self.assertRaisesRegex(youtube.YouTubeError, "public, not unlisted"):
-            self.client("public").upload(Path(__file__), "Clip")
+            self.client(privacy="public").upload(Path(__file__), "Clip")
+
+    def test_carries_on_after_a_dropped_connection(self):
+        dropped = youtube.ConnectionProblem("gone")
+        client = self.client(dropped, mock.Mock(status_code=308, headers={"Range": "bytes=0-99"}))
+        with mock.patch.object(youtube.time, "sleep"):
+            client.upload(Path(__file__), "Clip")
+        self.assertEqual(client.sent[3][2], Path(__file__).read_bytes()[100:])
+
+    def test_long_videos_need_a_confirmed_phone_number(self):
+        client = self.client()
+        client.call = lambda *args, **options: {"items": [{"status": {"longUploadsStatus": "eligible"}}]}
+        client.check_length(14 * 60)
+        with self.assertRaisesRegex(youtube.YouTubeError, "youtube.com/verify"):
+            client.check_length(16 * 60)
+
+
+class NightTests(unittest.TestCase):
+    def test_a_night_does_not_split_at_midnight(self):
+        for moment, name in (("2026-12-27 21:00", "2026-12-27"), ("2026-12-28 02:00", "2026-12-27"),
+                             ("2026-12-28 12:00", "2026-12-28")):
+            seconds = datetime.fromisoformat(moment).timestamp()
+            self.assertEqual(night.folder_for("clips", seconds).name, name)
+
+    def test_leaves_out_repeated_footage(self):
+        clips = [(Path(f"Rivals 2026-12-27 {name}.mp4"), length) for name, length in
+                 (("21-00-00", 30), ("21-00-40", 60), ("21-00-45", 5), ("23-59-50", 30), ("00-10-00", 30))]
+        clips[-1] = (Path("Rivals 2026-12-28 00-10-00.mp4"), 30)
+        parts = [(path.stem[-8:], start, length) for path, start, length in night.without_repeats(clips)]
+        self.assertEqual(parts, [("21-00-00", 0, 30), ("21-00-40", 20, 40), ("21-00-45", 0, 5),
+                                 ("23-59-50", 0, 30), ("00-10-00", 0, 30)])
+
+    def test_makes_one_video_and_remakes_it_only_when_clips_change(self):
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(video, "best_encoder", lambda: ("libx264", "x264")):
+            folder = Path(root, "2026-12-27")
+            folder.mkdir()
+
+            def clip(name, size):
+                made = video._ffmpeg("-f", "lavfi", "-i", f"testsrc2=s={size}:r=30:d=4", "-f", "lavfi", "-i", "sine=d=4",
+                                     "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", folder / name)
+                self.assertEqual(made.returncode, 0, made.stderr[-500:])
+
+            clip("Rivals 2026-12-27 21-00-00.mp4", "640x360")
+            clip("Rivals 2026-12-27 21-00-02.mp4", "320x240")  # Shares 2 seconds with the first.
+            (folder / "Rivals 2026-12-27 22-00-00.mp4").write_bytes(b"broken")
+            self.assertEqual(night.latest(root), folder)
+            path = night.make_video(folder, say=lambda text: None)
+            self.assertAlmostEqual(video.duration(path), 6, delta=0.2)
+            night.remember_link(folder, "https://youtu.be/abc")
+            self.assertEqual(night.uploaded_link(folder), "https://youtu.be/abc")
+            made_at = path.stat().st_mtime_ns
+            self.assertEqual(night.make_video(folder).stat().st_mtime_ns, made_at)
+            clip("Rivals 2026-12-27 23-00-00.mp4", "640x360")
+            self.assertIsNone(night.uploaded_link(folder))
+
+
+    def test_rescues_a_clip_from_the_full_recording(self):
+        with tempfile.TemporaryDirectory() as root:
+            recording, folder = Path(root, "full.mkv"), Path(root, "2026-12-27")
+            folder.mkdir()
+            made = video._ffmpeg("-f", "lavfi", "-i", "testsrc2=s=320x180:r=10:d=40", "-f", "lavfi", "-i", "sine=d=40",
+                                 "-c:v", "libx264", "-preset", "ultrafast", "-g", "10", "-c:a", "aac", recording)
+            self.assertEqual(made.returncode, 0, made.stderr[-500:])
+            lost, deleted = (folder / f"Rivals 2026-12-27 21-0{n}-00.mp4" for n in (1, 2))
+            night.note_request(lost, 10, recording, 35.0)
+            night.note_request(deleted, 10, recording, 20.0)
+            night.note_saved(deleted)
+            self.assertEqual(night.latest(root), folder)
+            night.rescue_missing(folder, say=lambda text: None)
+            self.assertEqual(night.clips_in(folder), [lost])
+            self.assertAlmostEqual(video.duration(lost), 10, delta=1.1)
+
+
+class FullRecordingTests(unittest.TestCase):
+    def test_starts_once_and_again_after_obs_restarts(self):
+        client = mock.Mock()
+        client.replay_active.return_value = True
+        client.recording.return_value = False
+        session = FullRecording(client)
+        self.assertIsNone(session.check())
+        self.assertIn("Start Recording", session.check())
+        self.assertEqual(client.start_full_recording.call_count, 1)
+        client.recording.side_effect = obs.ObsError("closed")
+        self.assertIsNone(session.check())
+        client.recording.side_effect = None
+        self.assertIsNone(session.check())
+        self.assertEqual(client.start_full_recording.call_count, 2)
+
+
+class VoiceTests(unittest.TestCase):
+    def test_keeps_the_voice_of_a_request(self):
+        with tempfile.TemporaryDirectory() as root:
+            speech.save_voice(np.full(16000, 0.5, np.float32), "call", 30, root)
+            [path] = Path(root, speech.VOICES_FOLDER).glob("*/* call 30s.wav")
+            with wave.open(str(path)) as file:
+                self.assertEqual((file.getframerate(), file.getnframes()), (16000, 16000))
+            self.assertIsNone(night.latest(root))
 
 
 class PublishTests(unittest.TestCase):
-    def publish(self, post):
-        channel = mock.Mock()
-        channel.upload.return_value = "https://youtu.be/abc"
-        clipper = Clipper(config.Config(webhook_url=HOOK), None, channel)
-        with mock.patch.object(clipper, "_post", post), mock.patch.object(discord_post, "edit") as edit, \
-                mock.patch.object(discord_post, "post") as fallback:
-            clipper.publish(Path("Rivals.mp4"), 30)
-        return edit, fallback
-
-    def test_adds_the_youtube_link_to_the_discord_post(self):
-        edit, _ = self.publish(mock.Mock(return_value="9"))
-        self.assertEqual(edit.call_args.args[1], "9")
-        self.assertIn("https://youtu.be/abc", edit.call_args.args[2])
-
-    def test_posts_the_link_if_the_file_could_not_be_posted(self):
-        _, fallback = self.publish(mock.Mock(side_effect=discord_post.DiscordError("no")))
-        self.assertIn("https://youtu.be/abc", fallback.call_args.args[1])
+    def test_a_discord_problem_does_not_stop_the_clipper(self):
+        clipper = Clipper(config.Config(webhook_url=HOOK), None)
+        with mock.patch.object(clipper, "_post", side_effect=discord_post.DiscordError("no")):
+            with self.assertLogs("jarvis_clipper", "ERROR") as logs:
+                clipper.publish(Path("Rivals.mp4"), 30)
+        self.assertIn("Rivals.mp4", logs.output[0])
 
 
 class RequestTests(unittest.TestCase):
@@ -206,6 +299,11 @@ class RequestTests(unittest.TestCase):
         clipper = Clipper(config.Config(), None)
         heard = [clipper.request(30, at) for at in (100, 105, 129, 131)]
         self.assertEqual(heard, [True, False, False, True])
+
+    def test_a_longer_request_is_not_ignored(self):
+        clipper = Clipper(config.Config(), None)
+        heard = [clipper.request(seconds, at) for seconds, at in ((30, 100), (120, 105), (60, 110), (30, 134), (30, 136))]
+        self.assertEqual(heard, [True, True, False, False, True])
 
 
 if __name__ == "__main__":

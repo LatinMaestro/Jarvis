@@ -3,11 +3,14 @@
 import re
 import subprocess
 import sys
+import tempfile
 from functools import lru_cache
+from pathlib import Path
 
 import imageio_ffmpeg
 
 AUDIO_KBPS = 128
+NIGHT_KBPS = 16000  # Above the 12,000 YouTube suggests for 1080p at 60 frames a second.
 # Hardware encoders first, so making a clip does not slow the game. Second value is OBS's name for each.
 _ENCODERS = [("h264_nvenc", "nvenc"), ("h264_amf", "amd"), ("h264_qsv", "qsv"), ("libx264", "x264")]
 
@@ -89,3 +92,33 @@ def for_discord(source, start, length, target, limit_mb):
         if target.stat().st_size <= limit:
             return
     raise VideoError("Could not get the clip under Discord's upload limit.")
+
+
+def join(parts, target, progress=lambda number: None):
+    """Join (path, start, length) parts into one 1080p video."""
+    encoder = best_encoder()[0]
+    speed = ["-preset", "veryfast"] if encoder == "libx264" else []
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix="joining-") as work:
+        names = []
+        for number, (path, start, length) in enumerate(parts, 1):
+            progress(number)
+            # Make every part the same shape, with sound exactly as long as the picture, so nothing drifts apart.
+            piece = Path(work, f"{number:04}.mkv")
+            result = _ffmpeg(
+                "-ss", f"{start:.2f}", "-i", path, "-t", f"{length:.2f}", "-map", "0:v:0", "-map", "0:a:0",
+                "-vf", "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=60",
+                "-af", "aresample=48000:async=1:first_pts=0,apad", "-ac", "2", "-pix_fmt", "yuv420p",
+                "-c:v", encoder, *speed, "-b:v", f"{NIGHT_KBPS}k", "-maxrate", f"{NIGHT_KBPS * 3 // 2}k",
+                "-bufsize", f"{NIGHT_KBPS * 2}k", "-c:a", "pcm_s16le", piece,
+            )
+            if result.returncode:
+                raise VideoError(f"Could not prepare {path.name}: {result.stderr[-300:]}")
+            names.append(f"file {piece.name}\n")
+        listing = Path(work, "list.txt")
+        listing.write_text("".join(names))
+        finished = Path(work, "joined.mp4")
+        result = _ffmpeg("-f", "concat", "-i", listing, "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                         "-movflags", "+faststart", finished)
+        if result.returncode:
+            raise VideoError(f"Could not join the clips: {result.stderr[-300:]}")
+        finished.replace(target)

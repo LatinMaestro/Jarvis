@@ -21,7 +21,7 @@ class ConfigError(Exception):
 class Config:
     webhook_url: str = ""
     default_seconds: int = 30
-    max_seconds: int = 120
+    max_seconds: int = 180
     # Free servers allow 20 MB a file. Raise this if the server is boosted.
     upload_limit_mb: float = 20
     # Works out the clip length. "small.en" is more accurate, "base.en" is lighter.
@@ -31,8 +31,13 @@ class Config:
     # After a request is accepted, further requests within this time count as the same moment.
     cooldown_seconds: float = 30
     clips_folder: str = str(Path.home() / "Videos" / "Jarvis Clips")
-    keep_full_quality: bool = True
+    # Post each clip in the clips channel as soon as it is made.
+    post_clips_to_discord: bool = True
+    # Have OBS record the whole session as well, and use that to rescue any clip that could not be saved live.
+    record_whole_session: bool = True
     listen_to_my_mic: bool = True
+    # Keep the few seconds of voice around each request on this PC, to improve the detector later.
+    save_request_voices: bool = True
 
 
 def load(path=CONFIG_PATH):
