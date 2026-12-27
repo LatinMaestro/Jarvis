@@ -35,7 +35,7 @@ class Clipper:
         self._lock = threading.Lock()
 
     def request(self, seconds, spoken_at):
-        """Accept a request unless it repeats the last one, which happens when a voice is heard twice."""
+        """Accept a request unless one was accepted moments ago, as several people often ask for the same clip."""
         with self._lock:
             if abs(spoken_at - self._last_spoken) < self._config.cooldown_seconds:
                 return False
@@ -172,7 +172,7 @@ def cmd_check():
     checks = [
         ("OBS is recording", lambda: connect().ensure_recording()),
         ("Video encoder", lambda: video.best_encoder()[0]),
-        ("Speech model", lambda: speech.Recogniser(config.speech_model) and None),
+        ("Speech recognition", lambda: (speech.Detector(), speech.Recogniser(config.speech_model)) and None),
     ]
     for name, check in checks:
         try:
@@ -217,16 +217,17 @@ def cmd_run():
     lower_priority()
     print("Loading speech recognition...")
     recogniser = speech.Recogniser(config.speech_model)
-    jobs = queue.Queue(maxsize=20)
+    detector = speech.Detector()
+    jobs = queue.Queue()
     threading.Thread(
-        target=speech.recognise_forever, args=(recogniser, jobs, config, clipper.request), daemon=True
+        target=speech.handle_requests, args=(recogniser, jobs, config, clipper.request), daemon=True
     ).start()
 
-    call_listener = speech.Listener("call", jobs)
+    call_listener = speech.Listener("call", detector, config.sensitivity_threshold, jobs)
     call_listener.start()
     call = speech.DiscordCall(call_listener)
     if config.listen_to_my_mic:
-        mic_listener = speech.Listener("mic", jobs)
+        mic_listener = speech.Listener("mic", detector, config.sensitivity_threshold, jobs)
         mic_listener.start()
         try:
             mic = speech.open_mic(mic_listener)  # noqa: F841 - keeps the mic open

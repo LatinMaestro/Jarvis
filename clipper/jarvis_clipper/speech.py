@@ -6,28 +6,26 @@ import tarfile
 import threading
 import time
 import urllib.request
-from collections import deque
+from pathlib import Path
 
 import numpy as np
 
 from .config import MODELS_DIR
-from .phrases import parse_request
+from .phrases import requested_length
 
 log = logging.getLogger(__name__)
 
 RATE = 16000
-WINDOW = 512  # Samples per voice-detector step (32 ms).
-END_SILENCE = 0.4
-MAX_SEGMENT = 8.0
-OVERLAP = 3.0
+DETECTOR_PATH = Path(__file__).with_name("jarvis_clip.onnx")
+WINDOW = 4.0  # Seconds of sound the detector looks at.
+STEP = 0.5
+AFTER = 2.0  # Keep listening this long after "Jarvis, clip", to catch "the last two minutes".
+QUIET = 0.003
 _RELEASES = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
 
 
 def download_models(name):
     MODELS_DIR.mkdir(exist_ok=True)
-    vad = MODELS_DIR / "silero_vad.onnx"
-    if not vad.exists():
-        _download("silero_vad.onnx", vad)
     if not (MODELS_DIR / f"sherpa-onnx-whisper-{name}" / f"{name}-tokens.txt").exists():
         archive = MODELS_DIR / "speech.tar.bz2"
         _download(f"sherpa-onnx-whisper-{name}.tar.bz2", archive)
@@ -64,83 +62,80 @@ class Recogniser:
         return stream.result.text.strip()
 
 
-def voice_detector():
-    import sherpa_onnx
+class Detector:
+    """Spots "Jarvis, clip" in a few seconds of sound.
 
-    config = sherpa_onnx.VadModelConfig()
-    config.silero_vad.model = str(MODELS_DIR / "silero_vad.onnx")
-    config.silero_vad.min_silence_duration = 0.1
-    config.sample_rate = RATE
-    vad = sherpa_onnx.VoiceActivityDetector(config, buffer_size_in_seconds=30)
+    It was trained for this one phrase over other voices and game noise, so it copes with a busy call far better
+    than transcribing everything and searching the text.
+    """
 
-    def is_speech(window):
-        vad.accept_waveform(window)
-        speaking = vad.is_speech_detected()
-        while not vad.empty():
-            vad.pop()
-        return speaking
+    def __init__(self):
+        import onnxruntime
 
-    return is_speech
+        options = onnxruntime.SessionOptions()
+        options.intra_op_num_threads = 1
+        self._session = onnxruntime.InferenceSession(str(DETECTOR_PATH), options, ["CPUExecutionProvider"])
+
+    def score(self, window):
+        """Return how sure it is, from 0 to 1, that the phrase is somewhere in `window`."""
+        return float(self._session.run(None, {"audio": window[None]})[0][0])
 
 
-class Segmenter:
-    """Split a stream of audio into utterances. Calls `on_segment(samples, was_cut_short)`."""
+class Spotter:
+    """Runs the detector over a stream of audio. Calls `on_request(samples, delay)` once for each request.
 
-    def __init__(self, is_speech, on_segment):
-        self._is_speech = is_speech
-        self._on_segment = on_segment
-        self._pending = np.zeros(0, np.float32)
-        self._before = deque(maxlen=int(0.5 * RATE / WINDOW))
-        self._current = []
-        self._silence = 0.0
+    `samples` is the sound around the request, and `delay` is how long ago the request was spotted.
+    """
+
+    def __init__(self, score, threshold, on_request):
+        self._score = score
+        self._threshold = threshold
+        self._on_request = on_request
+        self._recent = np.zeros(int((WINDOW + AFTER) * RATE), np.float32)
+        self._new = 0
+        self._previous = 0.0
+        self._wait = None
 
     def feed(self, samples):
-        self._pending = np.concatenate([self._pending, samples])
-        while len(self._pending) >= WINDOW:
-            window, self._pending = self._pending[:WINDOW], self._pending[WINDOW:]
-            self._step(window)
+        step = int(STEP * RATE)
+        for i in range(0, len(samples), step):
+            piece = samples[i : i + step]
+            self._recent = np.concatenate([self._recent[len(piece) :], piece])
+            self._new += len(piece)
+            if self._new >= step:
+                self._new -= step
+                self._step()
 
-    def _step(self, window):
-        speaking = self._is_speech(window)
-        if not self._current:
-            if not speaking:
-                self._before.append(window)
-                return
-            self._current = list(self._before)
-            self._before.clear()
-        self._current.append(window)
-        self._silence = 0.0 if speaking else self._silence + WINDOW / RATE
-        if self._silence >= END_SILENCE:
-            self._on_segment(np.concatenate(self._current), False)
-            self._current = []
-            self._silence = 0.0
-        elif len(self._current) * WINDOW >= MAX_SEGMENT * RATE:
-            # Nobody has paused. Hand this over, but keep the end so a request is never split in two.
-            self._on_segment(np.concatenate(self._current), True)
-            self._current = self._current[-int(OVERLAP * RATE / WINDOW):]
-
-
-def request_in(text, cut_short, default_seconds, max_seconds):
-    if cut_short:
-        # The last few words are heard again in the next segment, when the whole sentence is there.
-        text = " ".join(text.split()[:-6])
-    return parse_request(text, default_seconds, max_seconds)
+    def _step(self):
+        if self._wait is not None:
+            self._wait += STEP
+            if self._wait >= AFTER:
+                self._on_request(self._recent.copy(), self._wait)
+                self._wait = None
+                self._previous = 0.0
+                # Forget the phrase, so it is not spotted a second time.
+                self._recent[:] = 0
+            return
+        window = self._recent[-int(WINDOW * RATE) :]
+        score = self._score(window) if np.abs(window).max() > QUIET else 0.0
+        # Two looks in a row must agree, which removes most false alarms.
+        if min(score, self._previous) > self._threshold:
+            self._wait = 0.0
+        self._previous = score
 
 
 class Listener:
-    """Runs one audio source. Recognition for all sources shares one queue and one thread."""
+    """Runs one audio source. All sources share one queue for working out the clip length."""
 
-    def __init__(self, name, jobs):
+    def __init__(self, name, detector, threshold, jobs):
         self.name = name
+        self._threshold = threshold
+        self._detector = detector
         self._chunks = queue.Queue(maxsize=500)
         self._jobs = jobs
-        self._stop = threading.Event()
 
     def start(self):
         threading.Thread(target=self._run, daemon=True, name=f"listen-{self.name}").start()
-
-    def stop(self):
-        self._stop.set()
 
     def push(self, samples):
         """Called from the audio thread, so it must never block."""
@@ -150,33 +145,28 @@ class Listener:
             pass
 
     def _run(self):
-        segmenter = Segmenter(voice_detector(), self._segment)
-        while not self._stop.is_set():
+        spotter = Spotter(self._detector.score, self._threshold, self._heard)
+        while True:
             try:
-                segmenter.feed(self._chunks.get(timeout=0.2))
+                spotter.feed(self._chunks.get(timeout=0.2))
             except queue.Empty:
                 # Windows sends nothing at all while the call is silent, so fill the gap.
-                segmenter.feed(np.zeros(int(0.2 * RATE), np.float32))
+                spotter.feed(np.zeros(int(0.2 * RATE), np.float32))
 
-    def _segment(self, samples, cut_short):
-        spoken_at = time.monotonic() - (0 if cut_short else END_SILENCE)
-        try:
-            self._jobs.put_nowait((self.name, samples, cut_short, spoken_at))
-        except queue.Full:
-            log.warning("Speech recognition is falling behind. Try speech_model = \"base.en\" in config.toml.")
+    def _heard(self, samples, delay):
+        self._jobs.put((samples, time.monotonic() - delay))
 
 
-def recognise_forever(recogniser, jobs, config, on_request):
+def handle_requests(recogniser, jobs, config, on_request):
     while True:
-        source, samples, cut_short, spoken_at = jobs.get()
+        samples, spoken_at = jobs.get()
         try:
-            text = recogniser.text(samples)
-            seconds = request_in(text, cut_short, config.default_seconds, config.max_seconds)
-            if seconds:
-                log.info("Heard a clip request: last %s seconds", seconds)
-                on_request(seconds, spoken_at)
+            seconds = requested_length(recogniser.text(samples), config.default_seconds, config.max_seconds)
         except Exception:
-            log.exception("Speech recognition failed on one sentence")
+            log.exception("Could not work out the clip length, so using the usual one")
+            seconds = config.default_seconds
+        if on_request(seconds, spoken_at):
+            log.info("Heard a clip request: last %s seconds", seconds)
 
 
 def to_mono_16k(data):

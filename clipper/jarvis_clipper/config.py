@@ -24,9 +24,12 @@ class Config:
     max_seconds: int = 120
     # Free servers allow 20 MB a file. Raise this if the server is boosted.
     upload_limit_mb: float = 20
-    # "small.en" hears commands best. "base.en" uses about half the processor time.
+    # Works out the clip length. "small.en" is more accurate, "base.en" is lighter.
     speech_model: str = "small.en"
-    cooldown_seconds: float = 8
+    # How sure it must be that someone said "Jarvis, clip", from 0 to 1. Higher means fewer false clips but more misses.
+    sensitivity_threshold: float = 0.5
+    # After a request is accepted, further requests within this time count as the same moment.
+    cooldown_seconds: float = 30
     clips_folder: str = str(Path.home() / "Videos" / "Jarvis Clips")
     keep_full_quality: bool = True
     listen_to_my_mic: bool = True

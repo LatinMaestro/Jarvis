@@ -11,6 +11,7 @@ Say it out loud, like you're talking to someone:
 
 **Good to know**
 - Say "Jarvis" and the clip part together, without a long pause.
+- One person asking is enough. After a clip, Jarvis ignores more requests for 30 seconds.
 - Ask right after it happens. The clip ends when you finish talking.
 - Clips always show the game on the PC running Jarvis Clips, with game sound and everyone's voices in the call.
 - It only works while that PC is in the call and playing.

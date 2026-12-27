@@ -2,6 +2,7 @@ import json
 import tempfile
 import threading
 import unittest
+import wave
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
@@ -10,67 +11,66 @@ import numpy as np
 
 from jarvis_clipper import config, discord_post, speech, video, youtube
 from jarvis_clipper.__main__ import COMMANDS_FILE, Clipper
-from jarvis_clipper.phrases import parse_request
+from jarvis_clipper.phrases import requested_length
 
 HOOK = "https://discord.com/api/webhooks/123/abc-DEF_1"
 
 
-class PhraseTests(unittest.TestCase):
-    def test_requests(self):
+class LengthTests(unittest.TestCase):
+    def test_lengths(self):
         for text, seconds in {
             "Jarvis, clip that.": 30,
-            "Jarvis clip this": 30,
-            "Hey Jarvis, can you clip that please?": 30,
             "Jarvis, clip the last 15 seconds.": 15,
-            "Jarvis, clip the last thirty seconds": 30,
+            "Jarvis, clip the last forty-five seconds": 45,
             "Jarvis, clip the last minute": 60,
             "Jarvis, clip the last 1 minute": 60,
+            "Jarvis, clip the last half a minute": 30,
+            "Jarvis, clip the last minute and a half": 90,
             "Jarvis, clip the last two minutes": 120,
             "Jarvis, clip the last 10 minutes": 120,
-            "Oh my god what a play, Jarvis, clip that!": 30,
-            "JavaScript that": 30,
+            "Service tip for last 20": 20,
+            "Thirty seconds left, hold them off. Jarvis, clip that": 30,
+            "Two minutes to go. Jarvis, clip that": 30,
+            "": 30,
         }.items():
-            self.assertEqual(parse_request(text), seconds, text)
-
-    def test_ordinary_talk(self):
-        for text in (
-            "", "Clip that", "Jarvis", "Jarvis is broken again", "Jarvis didn't clip that",
-            "Did you see that clip?", "He drives off the cliff", "Someone clip that for me",
-        ):
-            self.assertIsNone(parse_request(text), text)
+            self.assertEqual(requested_length(text), seconds, text)
 
     def test_every_sample_command_works(self):
         lines = COMMANDS_FILE.read_text(encoding="utf-8").splitlines()
         samples = [line.split('"')[1] for line in lines if line.startswith("> ")]
-        self.assertEqual([parse_request(sample) for sample in samples], [30, 15, 60, 120])
+        self.assertEqual([requested_length(sample) for sample in samples], [30, 15, 60, 120])
         self.assertLess(sum(len(line) + 1 for line in lines), 2000)  # Discord's message limit.
 
-    def test_request_near_the_cut_waits_for_the_next_segment(self):
-        heard = "that was a great fight Jarvis clip the last"
-        self.assertIsNone(speech.request_in(heard, True, 30, 120))
-        self.assertEqual(speech.request_in(heard + " minute", False, 30, 120), 60)
 
-
-class SegmenterTests(unittest.TestCase):
-    def segments(self, *parts):
-        """Each part is (seconds, is_speech)."""
-        found = []
-        segmenter = speech.Segmenter(lambda window: window.max() > 0.5, lambda s, cut: found.append((len(s) / 16000, cut)))
-        for seconds, loud in parts:
-            samples = np.full(int(seconds * 16000), 1.0 if loud else 0.0, np.float32)
-            for i in range(0, len(samples), 700):
-                segmenter.feed(samples[i:i + 700])
+class SpotterTests(unittest.TestCase):
+    def requests(self, *scores, sound=0.1):
+        """Feed one half-second step for each score."""
+        scores, found = list(scores), []
+        spotter = speech.Spotter(lambda window: scores.pop(0), 0.6, lambda samples, delay: found.append((len(samples), delay)))
+        for _ in range(len(scores) + 6):
+            if not scores:
+                scores.append(0.0)
+            for _ in range(5):
+                spotter.feed(np.full(1600, sound, np.float32))
         return found
 
-    def test_splits_at_a_pause(self):
-        found = self.segments((1, False), (2, True), (1, False), (1, True), (1, False))
-        self.assertEqual([cut for _, cut in found], [False, False])
-        self.assertAlmostEqual(found[0][0], 2.9, delta=0.15)
+    def test_needs_two_looks_in_a_row(self):
+        self.assertEqual(self.requests(0.99, 0.1, 0.99, 0.1), [])
 
-    def test_nonstop_talk_is_cut_with_overlap(self):
-        found = self.segments((12, True), (1, False))
-        self.assertEqual([cut for _, cut in found], [True, False])
-        self.assertGreater(sum(length for length, _ in found), 14.5)
+    def test_reports_a_request_once_after_waiting_for_the_length(self):
+        self.assertEqual(self.requests(0.99, 0.99), [(6 * speech.RATE, speech.AFTER)])
+
+    def test_skips_silence(self):
+        self.assertEqual(self.requests(0.99, 0.99, sound=0.0), [])
+
+    def test_the_real_detector(self):
+        for name, expected in (("request.wav", 1), ("chat.wav", 0)):
+            with wave.open(str(Path(__file__).with_name(name))) as file:
+                sound = np.frombuffer(file.readframes(file.getnframes()), np.int16).astype(np.float32) / 32768
+            found = []
+            spotter = speech.Spotter(speech.Detector().score, config.Config().sensitivity_threshold, lambda *a: found.append(a))
+            spotter.feed(np.concatenate([sound, np.zeros(4 * speech.RATE, np.float32)]))
+            self.assertEqual(len(found), expected, name)
 
     def test_resampling(self):
         stereo = np.repeat(np.sin(np.arange(4800) * 2 * np.pi * 440 / 48000).astype(np.float32), 2)
@@ -202,11 +202,10 @@ class PublishTests(unittest.TestCase):
 
 
 class RequestTests(unittest.TestCase):
-    def test_the_same_request_heard_twice_counts_once(self):
+    def test_repeats_count_once_and_do_not_extend_the_wait(self):
         clipper = Clipper(config.Config(), None)
-        self.assertTrue(clipper.request(30, 100))
-        self.assertFalse(clipper.request(30, 101))
-        self.assertTrue(clipper.request(30, 120))
+        heard = [clipper.request(30, at) for at in (100, 105, 129, 131)]
+        self.assertEqual(heard, [True, False, False, True])
 
 
 if __name__ == "__main__":

@@ -66,8 +66,10 @@ Double-click `check.bat` first. It tests each part and says what to fix.
 | --- | --- |
 | The game is black in OBS | Close OBS, right-click it and choose **Run as administrator**. If it is still black, set Rivals to borderless window. |
 | No game or call sound, or a silent bar in OBS | Open Rivals and Discord, then run `setup.bat` again. |
-| It misses requests | Say "Jarvis, clip that" in one go. Background music in the call makes it harder. |
-| Rivals runs slower | In `config.toml`, change `speech_model` to `"base.en"`, then run `setup.bat` again. It uses about half the processor time but misses more. |
+| It misses requests | Say "Jarvis, clip that" in one go. If people were shouting over it, say it again. |
+| It makes clips nobody asked for | In `config.toml`, raise `sensitivity_threshold` a little, such as from 0.5 to 0.6. |
+| It ignores a second request | It waits 30 seconds after each clip, so several people asking makes one clip. Change `cooldown_seconds` in `config.toml`. |
+| The clip is 30 seconds when someone asked for longer | The length was drowned out by other voices, so it used the usual length. |
 | A clip has your voice while you were muted | OBS records your mic even when Discord mutes it. Mute the mic in OBS too. |
 | Clips look soft in Discord | Discord limits files to 20 MB on servers without boosts. The YouTube copy and the one in `Videos\Jarvis Clips` are full quality. On a boosted server, raise `upload_limit_mb` in `config.toml`. |
 
