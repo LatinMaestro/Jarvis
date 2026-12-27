@@ -8,6 +8,10 @@ JARVIS CLIPS
 The clips go into a new folder next to the recording, called "(recording name) clips".
 Your recording is never changed.
 
+5. Look through the clips and delete any you do not want.
+6. Open "Join clips". It joins the rest into one video called "Full night", in the same folder.
+   For an older night, drag its clips folder onto "Join clips" instead.
+
 
 WHAT TO SAY
 

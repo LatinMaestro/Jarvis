@@ -1,6 +1,6 @@
 # Jarvis Clips
 
-Record the night in OBS. Afterwards, open the recording with this tool. It listens for "Jarvis, clip that" and cuts out the 30 seconds before each one. People can also ask for a length, from 10 seconds to 3 minutes. Nothing runs while playing.
+Record the night in OBS. Afterwards, open the recording with this tool. It listens for "Jarvis, clip that" and cuts out the 30 seconds before each one. People can also ask for a length, from 10 seconds to 3 minutes. Nothing runs while playing. A second button joins the clips into one video.
 
 It runs on a Windows PC and is separate from the Jarvis bot, so it does not run on Railway. [READ ME.txt](READ%20ME.txt) has the steps for players.
 

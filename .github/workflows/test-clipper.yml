@@ -41,14 +41,22 @@ jobs:
           echo %time%
           dir "%RUNNER_TEMP%\Videos\2026-12-28 20-00-00 clips"
           if not exist "%RUNNER_TEMP%\Videos\2026-12-28 20-00-00 clips\Clip 04*.mp4" exit /b 1
+      - name: Open Join clips
+        shell: cmd
+        run: |
+          call "%RUNNER_TEMP%\My Downloads\Jarvis Clips\Join clips.bat"
+          if not exist "%RUNNER_TEMP%\Videos\2026-12-28 20-00-00 clips\Full night.mp4" exit /b 1
       - name: Open Make clips and pick the recording
         timeout-minutes: 5
         run: |
           Remove-Item -Recurse "$env:RUNNER_TEMP/Videos/2026-12-28 20-00-00 clips"
-          $run = Start-Process cmd -ArgumentList '/c', "`"`"$env:RUNNER_TEMP\My Downloads\Jarvis Clips\Make clips.bat`"`"" -PassThru
+          $run = Start-Process cmd -ArgumentList '/c', "`"`"$env:RUNNER_TEMP\My Downloads\Jarvis Clips\Make clips.bat`" > `"$env:RUNNER_TEMP\picked.txt`" 2>&1`"" -PassThru
           $shell = New-Object -ComObject WScript.Shell
-          for ($i = 0; $i -lt 60 -and -not $shell.AppActivate('Choose the recording to make clips from'); $i++) { Start-Sleep 1 }
+          for ($i = 0; $i -lt 40 -and -not $shell.AppActivate('Choose the recording to make clips from'); $i++) { Start-Sleep 1 }
+          "Window found after $i seconds"
           Start-Sleep 2
+          Get-Process | Where-Object MainWindowTitle | Format-Table Name, MainWindowTitle
           $shell.SendKeys("$env:RUNNER_TEMP\Videos\2026-12-28 20-00-00.mkv{ENTER}")
-          $run.WaitForExit(240000) | Out-Null
+          $run.WaitForExit(90000) | Out-Null
+          Get-Content "$env:RUNNER_TEMP/picked.txt"
           Get-ChildItem "$env:RUNNER_TEMP/Videos/2026-12-28 20-00-00 clips/Clip 04*.mp4" -ErrorAction Stop

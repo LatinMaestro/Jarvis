@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
+import join_clips
 import make_clips
 from make_clips import Clip, Request
 
@@ -75,12 +76,37 @@ class MakeClips(unittest.TestCase):
         # The video can only be cut every 4 seconds, so it may start up to that much early.
         self.assertGreaterEqual(clip_length, 30)
         self.assertLessEqual(clip_length, 36)
-        first, last = brightness(recording, "-ss", clip.start), brightness(recording, "-ss", clip.end)
+        first, last = brightness(recording, "-ss", clip.start), brightness(recording, "-ss", clip.end - 0.1)
         self.assertLessEqual(brightness(target), first + 1)
-        self.assertAlmostEqual(brightness(target, "-sseof", "-0.2"), last, delta=3)
+        self.assertGreaterEqual(brightness(target), first - 6)
+        self.assertAlmostEqual(brightness(target, "-sseof", "-0.1"), last, delta=1)
         # The same words are heard at the end of the clip, so sound and picture still line up.
         again = make_clips.find_requests(target, clip_length, 1)[0]
         self.assertAlmostEqual(clip_length - again.time, clip.end - request.time, delta=0.8)
+
+    def test_join(self):
+        recording = self.folder / "Pat's night.mkv"
+        record(recording)
+        clips = self.folder / "Pat's night clips"
+        clips.mkdir()
+        lengths = []
+        for number, start in enumerate((101, 13, 57), 1):  # Out of order, to see that the names decide the order.
+            target = clips / f"Clip {number:02} at 0h00m00s.mp4"
+            make_clips.cut(recording, Clip(start, start + 20, False), target)
+            lengths.append(make_clips.probe(target)[0])
+        joined = join_clips.join_clips([clips])
+        self.assertAlmostEqual(make_clips.probe(joined)[0], sum(lengths), delta=0.3)
+        # The end of the first and second clip show the right moments of the night.
+        for end, moment in ((lengths[0], 121), (lengths[0] + lengths[1], 33)):
+            self.assertAlmostEqual(brightness(joined, "-ss", end - 0.5), brightness(recording, "-ss", moment - 0.5), delta=1)
+        # Joining again leaves the first joined video out of the new one.
+        join_clips.join_clips([clips])
+        self.assertAlmostEqual(make_clips.probe(joined)[0], sum(lengths), delta=0.3)
+        self.assertEqual(len(list(clips.iterdir())), 4)
+
+    def test_join_without_clips(self):
+        with self.assertRaises(make_clips.Problem):
+            join_clips.join_clips([self.folder])
 
     def test_listens_to_every_track(self):
         recording = self.folder / "tracks.mkv"

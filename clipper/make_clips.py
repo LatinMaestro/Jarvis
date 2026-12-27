@@ -14,6 +14,7 @@ import numpy as np
 import onnxruntime
 
 HERE = Path(__file__).parent
+LAST_CLIPS = HERE / "last-clips.txt"  # Tells join_clips.py which folders the last run made.
 RATE = 16000
 WINDOW = 4 * RATE  # The sound the detector looks at.
 STEP = RATE // 2
@@ -178,12 +179,26 @@ def clock(seconds):
     return f"{int(seconds) // 3600}h{int(seconds) // 60 % 60:02}m{int(seconds) % 60:02}s"
 
 
+def cut_point(recording, moment):
+    """Return the last time up to `moment` where the video can be cut without encoding it again."""
+    first = subprocess.run(
+        ffmpeg("-v", "error", "-noaccurate_seek", "-ss", f"{moment:.3f}", "-i", recording, "-map", "0:v:0", "-c", "copy",
+               "-copyts", "-frames:v", "1", "-f", "framecrc", "-"),
+        capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
+    unit = re.search(r"#tb 0: (\d+)/(\d+)", first)
+    frame = re.search(r"^0, *-?\d+, *(-?\d+),", first, re.MULTILINE)
+    if not unit or not frame:
+        raise Problem(f"The video could not be read at {clock(moment)}.")
+    return min(moment, max(0.0, int(frame[1]) * int(unit[1]) / int(unit[2])))
+
+
 def cut(recording, clip, target):
-    """Copy the clip out without losing quality. It can start a few seconds early, where the video allows a cut."""
+    """Copy the clip out without losing quality. It starts a few seconds early, where the video allows a cut."""
+    start = cut_point(recording, clip.start)
     video = ["-map", "0:v:0", "-c:v", "copy"] if target.suffix == ".mp4" else ["-vn"]
     sound = ["-c:a", "aac", "-b:a", "192k"] if target.suffix == ".mp4" else ["-c:a", "libmp3lame", "-b:a", "192k"]
     result = subprocess.run(
-        ffmpeg("-noaccurate_seek", "-ss", f"{clip.start:.2f}", "-i", recording, "-t", f"{clip.end - clip.start:.2f}",
+        ffmpeg("-ss", f"{start + 0.002:.3f}", "-i", recording, "-t", f"{clip.end - start:.3f}",
                *video, "-map", "0:a:0", *sound, "-movflags", "+faststart", target),
         capture_output=True, text=True, encoding="utf-8", errors="replace")
     if result.returncode:
@@ -232,19 +247,29 @@ def choose_recordings():
     return chosen.stdout.splitlines()
 
 
+def show(folder):
+    if sys.platform == "win32" and not os.environ.get("CI"):
+        os.startfile(folder)
+
+
 def main():
     recordings = [Path(name) for name in sys.argv[1:] or choose_recordings()]
     if not recordings:
         print("No recording was chosen.")
     failed = False
+    folders = []
     for recording in recordings:
         try:
             folder = make_clips(recording.resolve())
-            if folder and sys.platform == "win32" and not os.environ.get("CI"):
-                os.startfile(folder)
+            if folder:
+                folders.append(folder)
+                show(folder)
         except (Problem, OSError) as error:
             print(f"\n  {recording.name}: {error}")
             failed = True
+    if folders:
+        LAST_CLIPS.write_text("\n".join(map(str, folders)), encoding="utf-8")
+        print('\nDelete any clips you do not want, then open "Join clips" to make one video of the rest.')
     return int(failed)
 
 
