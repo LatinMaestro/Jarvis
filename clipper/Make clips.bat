@@ -5,6 +5,6 @@ if not exist "%~dp0app\python\python.exe" (
     pause
     exit /b 1
 )
-"%~dp0app\python\python.exe" -I "%~dp0app\make_clips.py" %*
+"%~dp0app\python\python.exe" -E -s "%~dp0app\make_clips.py" %*
 echo.
 if not defined CI pause
