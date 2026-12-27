@@ -29,12 +29,14 @@ Setup adds a separate OBS profile and scene collection, both named **Jarvis Clip
 
 You can also press Enter in the clipper's window to clip the last 30 seconds.
 
+**Playing by yourself.** The same commands work when you are not in a Discord call, or when Discord is closed. The beep tells you it heard you. Nothing is posted in Discord, and the clips stay in the night's folder. You do not need to switch anything. The clipper sees when you join or leave a call, and says so in its window. If it cannot tell, it keeps the clip in the folder and says that too.
+
 "Jarvis, clip the audio" saves only the voices from the call and your mic, without the game sound or the video. It is posted as an MP3 and stays out of the night's video.
 
 **When you finish for the night**
 
 1. Close the game and the clipper's window. In OBS, press **Stop Recording**, then close OBS.
-2. Double-click `end-of-night.bat`. It joins that night's clips in order into one video, uploads it to YouTube as unlisted, and posts the link in the clips channel. Leave its window open until it says **Done**.
+2. Double-click `end-of-night.bat`. It joins that night's clips in order into one video, uploads it to YouTube as unlisted, and posts the link in the clips channel. If you played alone all night, the link only shows in the window. Leave its window open until it says **Done**.
 
 - **Where the clips are:** `Videos\Jarvis Clips`, in a folder named after the date the night started. A session that runs past midnight stays in one folder.
 - **To leave a clip out:** delete it from that folder before you run `end-of-night.bat`.
@@ -84,6 +86,7 @@ Double-click `check.bat` first. It tests each part and says what to fix.
 | The game is black in OBS | Close OBS, right-click it and choose **Run as administrator**. If it is still black, set Rivals to borderless window. |
 | No game or call sound, or a silent bar in OBS | Open Rivals and Discord, then run `setup.bat` again. |
 | It misses requests | Say "Jarvis, clip that" in one go. If people were shouting over it, say it again. |
+| You asked for a clip in a call, but it was not posted | You were probably muted in Discord, which can look the same as not being in a call. The clip is in the night's folder. Unmute before you ask, or let someone else in the call ask. |
 | It makes clips nobody asked for | In `config.toml`, raise `sensitivity_threshold` a little, such as from 0.5 to 0.6. |
 | It ignores a second request | It waits 30 seconds after each clip, so several people asking makes one clip. Asking for a longer clip still works. Change `cooldown_seconds` in `config.toml`. |
 | The clip is 30 seconds when someone asked for longer | The length was drowned out by other voices, so it used the usual length. |
