@@ -1,0 +1,69 @@
+name: Jarvis Clips Tests
+on:
+  pull_request:
+    paths:
+      - 'clipper/**'
+      - '.github/workflows/test-clipper.yml'
+  workflow_dispatch:
+jobs:
+  tests:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: clipper
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Check the Windows-only packages load
+        run: python -c "import proctap, sherpa_onnx, sounddevice, psutil, google_auth_oauthlib.flow"
+      - name: Run tests
+        run: python -m unittest discover -s tests -t . -v
+  obs:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install -r clipper/requirements.txt
+      - run: choco install obs-studio -y --no-progress
+      - shell: pwsh
+        working-directory: clipper
+        run: |
+          $d = "$env:APPDATA\obs-studio\plugin_config\obs-websocket"
+          New-Item -ItemType Directory -Force $d | Out-Null
+          '{"server_enabled":true,"auth_required":true,"server_password":"testpass123","server_port":4455,"alerts_enabled":false,"first_load":false}' | Set-Content "$d\config.json"
+          "[General]`nFirstRun=true`n" | Set-Content "$env:APPDATA\obs-studio\user.ini"
+          "[General]`nFirstRun=true`n" | Set-Content "$env:APPDATA\obs-studio\global.ini"
+          Start-Process "C:\Program Files\obs-studio\bin\64bit\obs64.exe" -WorkingDirectory "C:\Program Files\obs-studio\bin\64bit" -ArgumentList "--multi","--disable-updater","--disable-shutdown-check"
+          Start-Sleep 25
+          @'
+          import logging, time, os
+          from pathlib import Path
+          logging.basicConfig(level=logging.INFO)
+          from jarvis_clipper import obs, video, config, speech
+          from jarvis_clipper.__main__ import Clipper, connect
+          c = connect(); print(c.call("GetVersion")["obsVersion"])
+          print("encoder", video.best_encoder())
+          folder = str(Path.home() / "Videos" / "Jarvis Clips"); os.makedirs(folder, exist_ok=True)
+          obs.set_up(c, 150, video.best_encoder()[1], folder)
+          for i in c.call("GetInputList")["inputs"]:
+              print(i["inputName"], i["inputKind"], c.call("GetInputSettings", {"inputName": i["inputName"]})["inputSettings"])
+          c.ensure_recording(); print("recording"); time.sleep(12)
+          clip, length = Clipper(config.Config(clips_folder=folder), c).save(10, time.monotonic())
+          print(clip, length, video.duration(clip), clip.stat().st_size)
+          import proctap
+          got = []
+          try:
+              p = proctap.ProcessAudioCapture(os.getpid(), on_data=lambda d, n: got.append(len(d)), resample_quality="fast"); p.start(); time.sleep(3); p.close(); print("capture chunks", len(got))
+          except Exception as e: print("capture", repr(e))
+          '@ | Set-Content t.py
+          python t.py
+      - if: always()
+        shell: pwsh
+        run: Get-Content (Get-ChildItem "$env:APPDATA\obs-studio\logs\*.txt" | Select -Last 1) -ErrorAction SilentlyContinue | Select -Last 80
