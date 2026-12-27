@@ -10,7 +10,7 @@ from unittest import mock
 
 import numpy as np
 
-from jarvis_clipper import config, discord_post, night, obs, speech, video, youtube
+from jarvis_clipper import call, config, discord_post, night, obs, speech, video, youtube
 from jarvis_clipper.__main__ import COMMANDS_FILE, Clipper, FullRecording, Request
 from jarvis_clipper.phrases import describe, requested_length, wants_audio_only
 
@@ -76,7 +76,7 @@ class SpotterTests(unittest.TestCase):
         self.assertEqual(self.requests(0.99, 0.1, 0.99, 0.1), [])
 
     def test_reports_a_request_once_after_waiting_for_the_length(self):
-        self.assertEqual(self.requests(0.99, 0.99), [(6 * speech.RATE, speech.AFTER)])
+        self.assertEqual(self.requests(0.99, 0.99), [(7 * speech.RATE, speech.AFTER)])
 
     def test_skips_silence(self):
         self.assertEqual(self.requests(0.99, 0.99, sound=0.0), [])
@@ -308,6 +308,80 @@ class VoiceTests(unittest.TestCase):
             with wave.open(str(path)) as file:
                 self.assertEqual((file.getframerate(), file.getnframes()), (16000, 16000))
             self.assertIsNone(night.latest(root))
+
+
+class CallTests(unittest.TestCase):
+    """Each letter is one second: r = Discord uses the mic, p = only plays sound, - = neither, x = Windows says nothing."""
+
+    def answer(self, seconds, moment, source="mic"):
+        looks = iter(seconds)
+
+        def look():
+            now = next(looks)
+            if now == "x":
+                raise OSError("no")
+            return now == "r", now in "rp"
+
+        watch = call.CallWatch(look)
+        with mock.patch.object(call.log, "warning"):
+            for second in range(len(seconds)):
+                watch.look(100 + second)
+        return watch.was_in_call(100 + moment, source)
+
+    def test_in_a_call(self):
+        self.assertEqual(self.answer("rrrrrr", 3), call.YES)
+
+    def test_playing_alone(self):
+        self.assertEqual(self.answer("------", 3), call.NO)
+
+    def test_leaving_just_after_asking_still_counts(self):
+        self.assertEqual(self.answer("rrrr------", 5), call.YES)
+
+    def test_joining_and_leaving(self):
+        self.assertEqual(self.answer("-----rrrrr", 2), call.NO)
+        self.assertEqual(self.answer("-----rrrrr", 8), call.YES)
+        self.assertEqual(self.answer("rrrrr-----", 8.5), call.NO)
+
+    def test_a_discord_sound_while_alone_is_not_a_call(self):
+        self.assertEqual(self.answer("--pp--", 3), call.MAYBE)
+        self.assertEqual(self.answer("--pp--", 3, "call"), call.MAYBE)
+
+    def test_muted_while_someone_else_asks(self):
+        self.assertEqual(self.answer("p" * 90, 85, "call"), call.YES)
+        self.assertEqual(self.answer("p" * 90, 85), call.MAYBE)
+
+    def test_unknown_is_never_yes(self):
+        self.assertEqual(self.answer("xxxxxx", 3), call.MAYBE)
+        self.assertEqual(self.answer("", 3), call.MAYBE)
+        self.assertEqual(self.answer("x" * 90, 85, "call"), call.MAYBE)
+
+
+class PlayingAloneTests(unittest.TestCase):
+    def test_nothing_reaches_discord(self):
+        for state in (call.NO, call.MAYBE):
+            clipper = Clipper(config.Config(webhook_url=HOOK), None, lambda moment, source: state)
+            with (mock.patch.object(discord_post, "post") as post, mock.patch.object(discord_post, "edit") as edit,
+                  self.assertLogs("jarvis_clipper", "INFO")):
+                self.assertTrue(clipper.request(30, 100))
+                self.assertFalse(clipper.request(30, 110))
+                self.assertTrue(clipper._notices.empty())
+                [request] = clipper._requests.get_nowait()
+                clipper.publish(request, Path("Rivals.mp4"), 30)
+                with mock.patch.object(clipper, "save", side_effect=obs.ObsError("closed")), self.assertRaises(obs.ObsError):
+                    clipper._save_next(request)
+            post.assert_not_called()
+            edit.assert_not_called()
+
+    def test_the_night_link_is_only_posted_if_a_clip_came_from_a_call(self):
+        with tempfile.TemporaryDirectory() as root:
+            alone, shared = (Path(root, f"Rivals 2026-12-27 21-0{n}-00.mp4") for n in (1, 2))
+            alone.touch()
+            night.note_request(alone, 30, "full.mkv", 60)
+            self.assertFalse(night.is_shared(Path(root)))
+            night.note_shared(shared)
+            self.assertFalse(night.is_shared(Path(root)))  # That clip was deleted.
+            shared.touch()
+            self.assertTrue(night.is_shared(Path(root)))
 
 
 class PublishTests(unittest.TestCase):

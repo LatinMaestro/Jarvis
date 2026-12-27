@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from . import config as settings
-from . import discord_post, night, obs, video, youtube
+from . import call, discord_post, night, obs, video, youtube
 from .config import ConfigError
 from .phrases import describe
 
@@ -24,15 +24,24 @@ TAIL_SECONDS = 0.5
 SPARE_SECONDS = 30
 LOW_DISK_GB = 100
 SAME_MOMENT_SECONDS = 5
+KEPT_BACK = {
+    call.NO: "You are not in a Discord call, so this clip stays in the night's folder.",
+    call.MAYBE: "Not sure whether you are in a Discord call, so this clip stays in the night's folder.",
+}
+CALL_STATUS = {
+    call.YES: "You are in a Discord call. Clips go to the clips channel.",
+    call.NO: "You are not in a Discord call. Clips stay in the night's folder.",
+}
 
 
 class Request:
     """One accepted request, and the message about it in the clips channel."""
 
-    def __init__(self, seconds, spoken_at, audio):
+    def __init__(self, seconds, spoken_at, audio, share=True):
         self.seconds = seconds
         self.spoken_at = spoken_at
         self.audio = audio
+        self.share = share  # False keeps it off Discord, for when the user is playing alone.
         self.can_rescue = False
         self.message = None
         self.answered = threading.Event()  # Set once we know whether the message was posted.
@@ -44,8 +53,9 @@ class Request:
 class Clipper:
     """Takes clip requests, confirms them, saves each clip straight away, and posts them one at a time."""
 
-    def __init__(self, config, client):
+    def __init__(self, config, client, was_in_call=lambda spoken_at, source: call.YES):
         self._config = config
+        self._was_in_call = was_in_call
         self._obs = client
         self._notices = queue.Queue()
         self._requests = queue.Queue()
@@ -54,22 +64,27 @@ class Clipper:
         self._repeat_noted = None
         self._lock = threading.Lock()
 
-    def request(self, seconds, spoken_at, audio=False):
+    def request(self, seconds, spoken_at, audio=False, source="mic"):
         """Accept a request unless one was accepted moments ago, as several people often ask for the same clip.
 
         A longer clip is still accepted, such as "the last 2 minutes" straight after "clip that".
         """
+        in_call = self._was_in_call(spoken_at, source)
+        share = in_call == call.YES
         with self._lock:
             last = self._last.get(audio)
             if last and abs(spoken_at - last.spoken_at) < self._config.cooldown_seconds and seconds <= last.seconds:
                 # People asking at the same moment do not each need an answer.
-                if spoken_at - last.spoken_at > SAME_MOMENT_SECONDS and self._repeat_noted is not last:
+                if share and spoken_at - last.spoken_at > SAME_MOMENT_SECONDS and self._repeat_noted is not last:
                     self._repeat_noted = last
                     self._notices.put((None, "👍 Already got that one."))
                 return False
-            request = self._last[audio] = Request(seconds, spoken_at, audio)
+            request = self._last[audio] = Request(seconds, spoken_at, audio, share)
         beep()
         self._requests.put((request,))
+        if not share:
+            log.info(KEPT_BACK[in_call])
+            return True
         self._notices.put((request, f"👂 Heard you. Clipping {request}..."))
         return True
 
@@ -122,6 +137,8 @@ class Clipper:
         folder = night.folder_for(self._config.clips_folder, end)
         folder.mkdir(parents=True, exist_ok=True)
         clip = folder / night.clip_name(end, request.audio)
+        if request.share:
+            night.note_shared(clip)
         position = self._obs.recording_position()
         if position:
             night.note_request(clip, request.seconds, position[0], position[1] - lag())
@@ -137,6 +154,8 @@ class Clipper:
 
     def publish(self, request, clip, length):
         log.info("Saved %s", clip)
+        if not request.share:
+            return
         when = f"<t:{int(time.time())}:f>"
         if not self._config.post_clips_to_discord:
             self._tell(request, f"✅ Saved {request} · {when}")
@@ -152,6 +171,8 @@ class Clipper:
 
     def _tell(self, request, text):
         """Update the message that confirmed this request."""
+        if not request.share:
+            return
         request.answered.wait(60)
         if request.message:
             try:
@@ -283,6 +304,9 @@ def cmd_night():
     link = channel.upload(path, night.title(folder))
     night.remember_link(folder, link)
     print(f"Uploaded: {link}")
+    if not night.is_shared(folder):
+        print("Done. The link was not posted, because you were not in a Discord call for any of these clips.")
+        return
     discord_post.post(config.webhook_url, f"🎬 **{night.title(folder)}**: {clips} in one video\n{link}")
     print("Done. The link is in the clips channel.")
 
@@ -303,11 +327,7 @@ def cmd_check():
         except Exception as error:
             ready = False
             print(f"PROBLEM  {name}: {error}")
-    if speech.discord_pid() is None:
-        ready = False
-        print("PROBLEM  Discord: the desktop app is not running")
-    else:
-        print("OK       Discord: running")
+    print("OK       Discord: " + ("running" if speech.discord_pid() else "closed, so clips would stay in the folder"))
     return 0 if ready else 1
 
 
@@ -337,7 +357,9 @@ def cmd_run():
     config = settings.load()
     client = connect()
     client.ensure_replay()
-    clipper = Clipper(config, client)
+    watch = call.CallWatch()
+    watch.start()
+    clipper = Clipper(config, client, watch.was_in_call)
     clipper.start()
 
     lower_priority()
@@ -351,25 +373,26 @@ def cmd_run():
 
     call_listener = speech.Listener("call", detector, config.sensitivity_threshold, jobs)
     call_listener.start()
-    call = speech.DiscordCall(call_listener)
+    discord = speech.DiscordCall(call_listener)
+    mic = None
     if config.listen_to_my_mic:
         mic_listener = speech.Listener("mic", detector, config.sensitivity_threshold, jobs)
         mic_listener.start()
-        try:
-            mic = speech.open_mic(mic_listener)  # noqa: F841 - keeps the mic open
-        except Exception as error:
-            log.warning("Cannot open your mic, so only the others can ask for clips: %s", error)
+        mic = speech.Mic(mic_listener)
 
-    print('\nReady. Anyone in the call can say "Jarvis, clip that".')
+    print('\nReady. You, or anyone in the call, can say "Jarvis, clip that".')
     print("Press Enter here to clip the last 30 seconds yourself. Close this window to stop.")
     print("At the end of the night, run end-of-night.bat to join the clips into one YouTube video.\n")
     threading.Thread(target=clip_on_enter, args=(clipper, config), daemon=True).start()
     session = FullRecording(client) if config.record_whole_session else None
     warn_if_disk_is_low(config)
     problems = {}
+    status = None
     while True:
-        for name, check in (("Discord", lambda: call.check() or "Discord is not running"),
-                            ("OBS", client.ensure_replay), ("Full recording", lambda: session and session.check())):
+        for name, check in (("Your mic", mic.check if mic else None), ("Discord", discord.check),
+                            ("OBS", client.ensure_replay), ("Full recording", session.check if session else None)):
+            if not check:
+                continue
             try:
                 result = check()
                 problem = result if isinstance(result, str) else None
@@ -380,6 +403,9 @@ def cmd_run():
             elif not problem and problems.get(name):
                 log.info("%s is working again.", name)
             problems[name] = problem
+        if watch.now() in CALL_STATUS and watch.now() != status:
+            status = watch.now()
+            log.info(CALL_STATUS[status])
         time.sleep(10)
 
 

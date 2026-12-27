@@ -54,13 +54,24 @@ def note_saved(clip):
     _note(clip, {"saved": True})
 
 
+def note_shared(clip):
+    """The clip was made in a Discord call, so it may be shared there."""
+    _note(clip, {"shared": True})
+
+
+def is_shared(folder):
+    """Whether any of the night's clips were made in a Discord call."""
+    names = {clip.name for clip in clips_in(folder)}
+    return any(note.get("shared") for name, note in _notes(folder).items() if name in names)
+
+
 def _note(clip, facts):
     with open(clip.parent / _REQUESTS, "a", encoding="utf-8") as file:
         file.write(json.dumps({"clip": clip.name, **facts}) + "\n")
 
 
-def _missing(folder):
-    """Return {clip name: note} for requests that never became a clip."""
+def _notes(folder):
+    """Return {clip name: everything written down about it}."""
     try:
         lines = (folder / _REQUESTS).read_text(encoding="utf-8").splitlines()
     except FileNotFoundError:
@@ -69,7 +80,12 @@ def _missing(folder):
     for line in lines:
         note = json.loads(line)
         requests.setdefault(note["clip"], {}).update(note)
-    return {name: note for name, note in requests.items() if "end" in note and not note.get("saved")}
+    return requests
+
+
+def _missing(folder):
+    """The notes of requests that never became a clip."""
+    return {name: note for name, note in _notes(folder).items() if "end" in note and not note.get("saved")}
 
 
 def rescue_missing(folder, say=print):

@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 
 from . import night
+from .call import DISCORD
 from .config import MODELS_DIR
 from .phrases import requested_length, wants_audio_only
 
@@ -21,7 +22,7 @@ RATE = 16000
 DETECTOR_PATH = Path(__file__).with_name("jarvis_clip.onnx")
 WINDOW = 4.0  # Seconds of sound the detector looks at.
 STEP = 0.5
-AFTER = 2.0  # Keep listening this long after "Jarvis, clip", to catch "the last two minutes".
+AFTER = 3.0  # Keep listening this long after "Jarvis, clip", to catch "the audio of the last two minutes".
 QUIET = 0.003
 VOICES_FOLDER = "Request voices"
 _RELEASES = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
@@ -170,7 +171,7 @@ def handle_requests(recogniser, jobs, config, on_request):
             text = ""
         seconds = requested_length(text, config.default_seconds, config.max_seconds)
         audio = wants_audio_only(text)
-        if on_request(seconds, spoken_at, audio):
+        if on_request(seconds, spoken_at, audio, source):
             log.info("Heard a request: last %s seconds%s", seconds, ", voices only" if audio else "")
         if config.save_request_voices:
             try:
@@ -233,29 +234,48 @@ def discord_pid():
     """The top Discord process. Windows then includes the sound of its child processes."""
     import psutil
 
-    names = {"discord.exe", "discordptb.exe", "discordcanary.exe"}
     for process in psutil.process_iter(["name"]):
         try:
-            if (process.info["name"] or "").lower() in names:
+            if (process.info["name"] or "").lower() in DISCORD:
                 parent = process.parent()
-                if parent is None or parent.name().lower() not in names:
+                if parent is None or parent.name().lower() not in DISCORD:
                     return process.pid
         except psutil.Error:
             continue
     return None
 
 
-def open_mic(listener):
-    import sounddevice
+class Mic:
+    """The PC's default microphone. Reopens if it is unplugged or was not there at the start."""
 
-    def callback(data, _frames, _time, _status):
-        listener.push(data[:, 0].copy())
+    def __init__(self, listener):
+        self._listener = listener
+        self._stream = None
+        self._last_sound = 0.0
 
-    # "auto_convert" lets Windows change the rate, since most mics do not offer 16 kHz.
-    settings = sounddevice.WasapiSettings(auto_convert=True)
-    device = next(api["default_input_device"] for api in sounddevice.query_hostapis() if "WASAPI" in api["name"])
-    stream = sounddevice.InputStream(
-        samplerate=RATE, channels=1, dtype="float32", device=device, callback=callback, extra_settings=settings
-    )
-    stream.start()
-    return stream
+    def check(self):
+        """Open the mic if needed. Raises if there is none."""
+        import sounddevice
+
+        if self._stream and self._stream.active and time.monotonic() - self._last_sound < 5:
+            return
+        if self._stream:
+            self._stream.close()
+            self._stream = None
+        # The list of devices is only read once, so a mic plugged in later needs a fresh one.
+        sounddevice._terminate()
+        sounddevice._initialize()
+        # "auto_convert" lets Windows change the rate, since most mics do not offer 16 kHz.
+        settings = sounddevice.WasapiSettings(auto_convert=True)
+        device = next(api["default_input_device"] for api in sounddevice.query_hostapis() if "WASAPI" in api["name"])
+        if device < 0:
+            raise OSError("Windows has no microphone set as the default")
+        self._stream = sounddevice.InputStream(
+            samplerate=RATE, channels=1, dtype="float32", device=device, callback=self._on_sound, extra_settings=settings
+        )
+        self._last_sound = time.monotonic()
+        self._stream.start()
+
+    def _on_sound(self, data, _frames, _time, _status):
+        self._last_sound = time.monotonic()
+        self._listener.push(data[:, 0].copy())
