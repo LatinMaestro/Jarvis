@@ -1,4 +1,4 @@
-"""Work out how long a clip to make from what the speech recogniser heard."""
+"""Work out what kind of clip to make, and how long, from what the speech recogniser heard."""
 
 import re
 
@@ -61,3 +61,15 @@ def requested_length(text, default_seconds=30, max_seconds=180):
             if length:
                 return max(MIN_SECONDS, min(length, max_seconds))
     return default_seconds
+
+
+def wants_audio_only(text):
+    """Return whether `text` asks for just the voices, as in "clip the audio of the last minute"."""
+    return re.search(r"\bclip\w*\b.*\baudio\b", text.lower()) is not None
+
+
+def describe(seconds):
+    """Say a length the way people do, such as "minute" or "2 minutes", to follow "the last"."""
+    if seconds == 60:
+        return "minute"
+    return f"{seconds // 60} minutes" if seconds % 60 == 0 else f"{seconds} seconds"

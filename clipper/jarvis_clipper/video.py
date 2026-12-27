@@ -75,6 +75,16 @@ def full_quality(source, start, length, target):
         raise VideoError(f"Could not save the full-quality clip: {result.stderr[-300:]}")
 
 
+def voices_only(source, start, length, target):
+    """Save just the call and the mic, which OBS keeps on the second sound track, as an MP3."""
+    for track in (1, 0):  # Recordings made without a second track only have everything mixed together.
+        result = _ffmpeg("-ss", f"{start:.2f}", "-i", source, "-t", f"{length:.2f}", "-map", f"0:a:{track}",
+                         "-c:a", "libmp3lame", "-b:a", "160k", target)
+        if not result.returncode:
+            return
+    raise VideoError(f"Could not save the audio clip: {result.stderr[-300:]}")
+
+
 def for_discord(source, start, length, target, limit_mb):
     limit = limit_mb * 1024 * 1024
     for allowance in (limit_mb, limit_mb * 0.8, limit_mb * 0.6):

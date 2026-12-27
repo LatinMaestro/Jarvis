@@ -33,6 +33,8 @@ class Config:
     clips_folder: str = str(Path.home() / "Videos" / "Jarvis Clips")
     # Post each clip in the clips channel as soon as it is made.
     post_clips_to_discord: bool = True
+    # Post "Heard you" in the clips channel as soon as a request is caught.
+    confirm_in_discord: bool = True
     # Have OBS record the whole session as well, and use that to rescue any clip that could not be saved live.
     record_whole_session: bool = True
     listen_to_my_mic: bool = True

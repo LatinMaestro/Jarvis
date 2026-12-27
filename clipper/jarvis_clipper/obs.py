@@ -177,6 +177,7 @@ def set_up(obs, buffer_seconds, encoder, folder, use_mic=True):
         ("SimpleOutput", "RecRBTime"): str(buffer_seconds),
         ("SimpleOutput", "RecRBSize"): "2048",
         ("SimpleOutput", "RecRBPrefix"): "Replay",
+        ("SimpleOutput", "RecTracks"): "3",  # Tracks 1 and 2, as a bit for each.
         ("Output", "FilenameFormatting"): "%CCYY-%MM-%DD %hh-%mm-%ss",
     }
     for (category, name), value in settings.items():
@@ -216,6 +217,18 @@ def set_up(obs, buffer_seconds, encoder, folder, use_mic=True):
         obs.call("SetInputMute", {"inputName": special["mic1"], "inputMuted": not use_mic})
 
     add_windows_inputs(obs, need_mic=use_mic and not special.get("mic1"))
+    separate_voices(obs)
+
+
+def separate_voices(obs):
+    """Put everything on track 1, and only the call and the mic on track 2, so voices can be clipped without the game."""
+    for source in obs.call("GetInputList")["inputs"]:
+        name = source["inputName"]
+        tracks = {str(number): number == 1 or (number == 2 and name != "Rivals sound") for number in range(1, 7)}
+        try:
+            obs.call("SetInputAudioTracks", {"inputName": name, "inputAudioTracks": tracks})
+        except ObsRefused:
+            pass  # This source has no sound.
 
 
 # OBS names a window "title:class:program". Priority 2 matches on the program, whatever the title says.

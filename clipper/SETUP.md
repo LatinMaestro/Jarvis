@@ -17,7 +17,7 @@ Do parts 1 and 2 to get clips in Discord. Part 3 adds the end-of-night YouTube v
 4. Double-click `setup.bat` in the `clipper` folder and paste the webhook link when it asks. The first run downloads the speech model, so it takes a few minutes.
 5. Look at OBS. You should see your game, and the bars for **Rivals sound**, **Discord call** and your mic should move.
 6. Double-click `test-clip.bat`. A 10-second clip should appear in the clips channel.
-7. Double-click `post-commands.bat` to post the commands for the boys, then pin that message. Do this before the first real session, so everyone knows the call is being listened to and can end up in clips.
+7. Double-click `post-commands.bat` to post the commands for the boys, then pin that message. To get a pop-up when Jarvis hears a request, each person sets the channel's notifications to **All Messages** (hold the channel on a phone, or right-click it on a PC). Do this before the first real session, so everyone knows the call is being listened to and can end up in clips.
 
 Setup adds a separate OBS profile and scene collection, both named **Jarvis Clips**. Your existing ones are not changed. Switch back to them in OBS's **Profile** and **Scene Collection** menus.
 
@@ -25,9 +25,11 @@ Setup adds a separate OBS profile and scene collection, both named **Jarvis Clip
 
 1. Open OBS, Discord and Marvel Rivals.
 2. Double-click `start.bat` and leave its window open. OBS starts recording the whole session by itself, so you do not need to press **Start Recording**.
-3. When someone says "Jarvis, clip that", you hear a short beep. That moment is saved in the night's folder straight away, with the game and call sound, and posted in the clips channel.
+3. When someone says "Jarvis, clip that", you hear a short beep and the clips channel gets a message such as "Heard you. Clipping the last 30 seconds". A little later that message turns into the clip, with the game and call sound. The clip is also saved in the night's folder.
 
 You can also press Enter in the clipper's window to clip the last 30 seconds.
+
+"Jarvis, clip the audio" saves only the voices from the call and your mic, without the game sound or the video. It is posted as an MP3 and stays out of the night's video.
 
 **When you finish for the night**
 
@@ -86,7 +88,8 @@ Double-click `check.bat` first. It tests each part and says what to fix.
 | It ignores a second request | It waits 30 seconds after each clip, so several people asking makes one clip. Asking for a longer clip still works. Change `cooldown_seconds` in `config.toml`. |
 | The clip is 30 seconds when someone asked for longer | The length was drowned out by other voices, so it used the usual length. |
 | A clip has your voice while you were muted | OBS records your mic even when Discord mutes it. Mute the mic in OBS too. |
-| You do not want clips posted in Discord | Set `post_clips_to_discord = false` in `config.toml`. They are still saved for the night's video. |
+| You do not want clips posted in Discord | Set `post_clips_to_discord = false` in `config.toml`. They are still saved for the night's video. To turn off the "Heard you" messages too, set `confirm_in_discord = false`. |
+| An audio clip has game sound in it | Run `setup.bat` again, so OBS keeps the voices on their own sound track. |
 | Clips look soft in Discord | Discord limits files to 20 MB on servers without boosts. The copy in `Videos\Jarvis Clips` is full quality. On a boosted server, raise `upload_limit_mb` in `config.toml`. |
 
 Full-quality clips and night videos stay in `Videos\Jarvis Clips` until you delete them.

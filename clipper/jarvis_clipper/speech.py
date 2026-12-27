@@ -13,7 +13,7 @@ import numpy as np
 
 from . import night
 from .config import MODELS_DIR
-from .phrases import requested_length
+from .phrases import requested_length, wants_audio_only
 
 log = logging.getLogger(__name__)
 
@@ -164,12 +164,14 @@ def handle_requests(recogniser, jobs, config, on_request):
     while True:
         source, samples, spoken_at = jobs.get()
         try:
-            seconds = requested_length(recogniser.text(samples), config.default_seconds, config.max_seconds)
+            text = recogniser.text(samples)
         except Exception:
             log.exception("Could not work out the clip length, so using the usual one")
-            seconds = config.default_seconds
-        if on_request(seconds, spoken_at):
-            log.info("Heard a clip request: last %s seconds", seconds)
+            text = ""
+        seconds = requested_length(text, config.default_seconds, config.max_seconds)
+        audio = wants_audio_only(text)
+        if on_request(seconds, spoken_at, audio):
+            log.info("Heard a request: last %s seconds%s", seconds, ", voices only" if audio else "")
         if config.save_request_voices:
             try:
                 save_voice(samples, source, seconds, config.clips_folder)

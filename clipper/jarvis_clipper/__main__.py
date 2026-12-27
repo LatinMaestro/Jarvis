@@ -13,6 +13,7 @@ from pathlib import Path
 from . import config as settings
 from . import discord_post, night, obs, video, youtube
 from .config import ConfigError
+from .phrases import describe
 
 log = logging.getLogger("jarvis_clipper")
 COMMANDS_FILE = settings.ROOT / "COMMANDS.md"
@@ -22,40 +23,61 @@ EXPECTED = (ConfigError, obs.ObsError, video.VideoError, discord_post.DiscordErr
 TAIL_SECONDS = 0.5
 SPARE_SECONDS = 30
 LOW_DISK_GB = 100
+SAME_MOMENT_SECONDS = 5
+
+
+class Request:
+    """One accepted request, and the message about it in the clips channel."""
+
+    def __init__(self, seconds, spoken_at, audio):
+        self.seconds = seconds
+        self.spoken_at = spoken_at
+        self.audio = audio
+        self.can_rescue = False
+        self.message = None
+        self.answered = threading.Event()  # Set once we know whether the message was posted.
+
+    def __str__(self):
+        return ("the voices from " if self.audio else "") + f"the last {describe(self.seconds)}"
 
 
 class Clipper:
-    """Takes clip requests, saves each clip straight away, and publishes them one at a time."""
+    """Takes clip requests, confirms them, saves each clip straight away, and posts them one at a time."""
 
     def __init__(self, config, client):
         self._config = config
         self._obs = client
+        self._notices = queue.Queue()
         self._requests = queue.Queue()
         self._saved = queue.Queue()
-        self._last_spoken = float("-inf")
-        self._last_seconds = 0
+        self._last = {}  # The last request accepted, for video and for audio.
+        self._repeat_noted = None
         self._lock = threading.Lock()
 
-    def request(self, seconds, spoken_at):
+    def request(self, seconds, spoken_at, audio=False):
         """Accept a request unless one was accepted moments ago, as several people often ask for the same clip.
 
         A longer clip is still accepted, such as "the last 2 minutes" straight after "clip that".
         """
         with self._lock:
-            recent = abs(spoken_at - self._last_spoken) < self._config.cooldown_seconds
-            if recent and seconds <= self._last_seconds:
+            last = self._last.get(audio)
+            if last and abs(spoken_at - last.spoken_at) < self._config.cooldown_seconds and seconds <= last.seconds:
+                # People asking at the same moment do not each need an answer.
+                if spoken_at - last.spoken_at > SAME_MOMENT_SECONDS and self._repeat_noted is not last:
+                    self._repeat_noted = last
+                    self._notices.put((None, "👍 Already got that one."))
                 return False
-            self._last_spoken = spoken_at
-            self._last_seconds = seconds
+            request = self._last[audio] = Request(seconds, spoken_at, audio)
         beep()
-        self._requests.put((seconds, spoken_at))
+        self._requests.put((request,))
+        self._notices.put((request, f"👂 Heard you. Clipping {request}..."))
         return True
 
     def start(self):
-        # Publishing is separate, because a slow upload must not delay saving the next clip:
-        # OBS only remembers the last couple of minutes.
-        threading.Thread(target=self._work, args=(self._requests, self._save_next), daemon=True).start()
-        threading.Thread(target=self._work, args=(self._saved, self.publish), daemon=True).start()
+        # Each step has its own thread, because a slow connection must not delay saving the next clip:
+        # OBS only remembers the last few minutes.
+        for jobs, do in ((self._notices, self._notify), (self._requests, self._save_next), (self._saved, self.publish)):
+            threading.Thread(target=self._work, args=(jobs, do), daemon=True).start()
 
     @staticmethod
     def _work(jobs, do):
@@ -68,45 +90,79 @@ class Clipper:
             except Exception:
                 log.exception("Clip problem")
 
-    def _save_next(self, seconds, spoken_at):
-        self._saved.put(self.save(seconds, spoken_at))
+    def _notify(self, request, text):
+        try:
+            if self._config.confirm_in_discord:
+                message = discord_post.post(self._config.webhook_url, text)
+                if request:
+                    request.message = message
+        finally:
+            if request:
+                request.answered.set()
 
-    def save(self, seconds, spoken_at):
+    def _save_next(self, request):
+        try:
+            clip, length = self.save(request)
+        except Exception:
+            self._tell(request, "⚠️ That one could not be saved live. " + (
+                "It will be cut from the full recording at the end of the night." if request.can_rescue
+                else "Please ask again."))
+            raise
+        self._saved.put((request, clip, length))
+
+    def save(self, request):
         """Save the clip in full quality. Returns (path, length)."""
-        time.sleep(max(0.0, spoken_at + TAIL_SECONDS - time.monotonic()))
+        end_at = request.spoken_at + TAIL_SECONDS
+        time.sleep(max(0.0, end_at - time.monotonic()))
 
         def lag():
-            return time.monotonic() - spoken_at - TAIL_SECONDS
+            return time.monotonic() - end_at
 
         end = time.time() - lag()
         folder = night.folder_for(self._config.clips_folder, end)
         folder.mkdir(parents=True, exist_ok=True)
-        clip = folder / night.clip_name(end)
+        clip = folder / night.clip_name(end, request.audio)
         position = self._obs.recording_position()
         if position:
-            night.note_request(clip, seconds, position[0], position[1] - lag())
+            night.note_request(clip, request.seconds, position[0], position[1] - lag())
+            request.can_rescue = True
         self._obs.ensure_replay()
         late = lag()
         replay = Path(self._obs.save_replay())
-        start, length = video.cut_window(video.duration(replay), seconds, late)
-        video.full_quality(replay, start, length, clip)
+        start, length = video.cut_window(video.duration(replay), request.seconds, late)
+        night.save_clip(replay, start, length, clip)
         night.note_saved(clip)
         replay.unlink()  # OBS wrote this file for us a moment ago, and the clip is now saved.
         return clip, length
 
-    def publish(self, clip, length):
+    def publish(self, request, clip, length):
         log.info("Saved %s", clip)
+        when = f"<t:{int(time.time())}:f>"
         if not self._config.post_clips_to_discord:
+            self._tell(request, f"✅ Saved {request} · {when}")
             return
-        text = f"🎬 Last {round(length)} seconds · <t:{int(time.time())}:f>"
+        title = f"{'🎙️ Voices from the last' if request.audio else '🎬 Last'} {describe(round(length))} · {when}"
         try:
-            self._post(clip, length, text)
+            self._post(request, clip, length, title)
         except EXPECTED as error:
             log.error("%s The clip is saved at %s", error, clip)
+            self._tell(request, f"✅ Saved {request}, but it could not be posted here · {when}")
         else:
             log.info("Posted to Discord.")
 
-    def _post(self, clip, length, text):
+    def _tell(self, request, text):
+        """Update the message that confirmed this request."""
+        request.answered.wait(60)
+        if request.message:
+            try:
+                discord_post.edit(self._config.webhook_url, request.message, text)
+            except discord_post.DiscordError as error:
+                log.warning("%s", error)
+
+    def _post(self, request, clip, length, text):
+        if request.audio:
+            self._send_file(request, text, clip)
+            return
         # A full-quality cut can only begin on certain frames, so it may start early. Its end is exact.
         start = max(0.0, video.duration(clip) - length)
         limit = self._config.upload_limit_mb
@@ -114,13 +170,26 @@ class Clipper:
         try:
             video.for_discord(clip, start, length, small, limit)
             try:
-                discord_post.post(self._config.webhook_url, text, small)
+                self._send_file(request, text, small)
             except discord_post.TooLarge:
                 log.warning("Discord's limit is lower than upload_limit_mb. Trying again at half the size.")
                 video.for_discord(clip, start, length, small, limit / 2)
-                discord_post.post(self._config.webhook_url, text, small)
+                self._send_file(request, text, small)
         finally:
             small.unlink(missing_ok=True)
+
+    def _send_file(self, request, text, file):
+        """Add the clip to the message that confirmed the request, or post a new one."""
+        request.answered.wait(60)
+        if request.message:
+            try:
+                discord_post.edit(self._config.webhook_url, request.message, text, file)
+                return
+            except discord_post.TooLarge:
+                raise
+            except discord_post.DiscordError as error:
+                log.warning("%s Posting the clip as a new message.", error)
+        discord_post.post(self._config.webhook_url, text, file)
 
 
 def beep():
@@ -197,7 +266,8 @@ def cmd_night():
     if not count:
         print(f"There are no clips from the night of {folder.name}.")
         return
-    print(f"Night of {folder.name}: {count} clip{'s' if count != 1 else ''}.")
+    clips = f"{count} clip{'s' if count != 1 else ''}"
+    print(f"Night of {folder.name}: {clips}.")
     link = night.uploaded_link(folder)
     if link:
         print(f"This night's video is already on YouTube: {link}")
@@ -213,7 +283,7 @@ def cmd_night():
     link = channel.upload(path, night.title(folder))
     night.remember_link(folder, link)
     print(f"Uploaded: {link}")
-    discord_post.post(config.webhook_url, f"🎬 **{night.title(folder)}**: all {count} clips in one video\n{link}")
+    discord_post.post(config.webhook_url, f"🎬 **{night.title(folder)}**: {clips} in one video\n{link}")
     print("Done. The link is in the clips channel.")
 
 
@@ -248,8 +318,10 @@ def cmd_test_clip():
     print("Recording 15 seconds, then making a 10-second clip.")
     time.sleep(15)
     clipper = Clipper(config, client)
-    clip, length = clipper.save(10, time.monotonic())
-    clipper.publish(clip, length)
+    test = Request(10, time.monotonic(), audio=False)
+    test.answered.set()
+    clip, length = clipper.save(test)
+    clipper.publish(test, clip, length)
     clip.unlink()  # Keep the test out of the night's video.
 
 

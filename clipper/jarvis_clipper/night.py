@@ -21,8 +21,16 @@ def folder_for(root, moment):
     return Path(root) / f"{night:%Y-%m-%d}"
 
 
-def clip_name(end):
-    return time.strftime(_CLIP_NAME + ".mp4", time.localtime(end))
+def clip_name(end, audio=False):
+    # A different start to the name keeps audio clips out of the night's video.
+    name = "Voices" + _CLIP_NAME.removeprefix("Rivals") + ".mp3" if audio else _CLIP_NAME + ".mp4"
+    return time.strftime(name, time.localtime(end))
+
+
+def save_clip(source, start, length, clip):
+    """Cut a clip out of an OBS recording. An .mp3 gets only the voices."""
+    cut = video.voices_only if clip.suffix == ".mp3" else video.full_quality
+    cut(source, start, length, clip)
 
 
 def clips_in(folder):
@@ -69,7 +77,7 @@ def rescue_missing(folder, say=print):
     for name, note in _missing(folder).items():
         start = max(0.0, note["end"] - note["seconds"])
         try:
-            video.full_quality(note["recording"], start, note["end"] - start, folder / name)
+            save_clip(note["recording"], start, note["end"] - start, folder / name)
             video.duration(folder / name)
         except video.VideoError as error:
             (folder / name).unlink(missing_ok=True)

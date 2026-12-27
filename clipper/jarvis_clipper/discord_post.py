@@ -1,6 +1,7 @@
 """Post to the clips channel through a webhook. No bot account is involved."""
 
 import json
+import re
 import time
 
 import requests
@@ -16,17 +17,30 @@ class TooLarge(DiscordError):
 
 def post(webhook_url, text, file=None):
     """Post a message and return its id."""
-    payload = {"content": text, "username": "Jarvis Clips", "allowed_mentions": {"parse": []}}
+    return _send("POST", webhook_url, text, file)
+
+
+def edit(webhook_url, message_id, text, file=None):
+    """Change a message posted earlier, and add a file to it if there is one."""
+    _send("PATCH", f"{webhook_url}/messages/{message_id}", text, file)
+
+
+def _send(method, url, text, file):
+    url = re.sub(r"/api/(v\d+/)?webhooks/", "/api/v10/webhooks/", url)
+    payload = {"content": text, "allowed_mentions": {"parse": []}}
+    if method == "POST":
+        payload["username"] = "Jarvis Clips"
     for attempt in range(4):
         try:
             if file:
+                kind = "audio/mpeg" if file.suffix == ".mp3" else "video/mp4"
                 with open(file, "rb") as handle:
-                    response = requests.post(
-                        webhook_url, params={"wait": "true"}, data={"payload_json": json.dumps(payload)},
-                        files={"files[0]": (file.name, handle, "video/mp4")}, timeout=300,
+                    response = requests.request(
+                        method, url, params={"wait": "true"}, data={"payload_json": json.dumps(payload)},
+                        files={"files[0]": (file.name, handle, kind)}, timeout=300,
                     )
             else:
-                response = requests.post(webhook_url, params={"wait": "true"}, json=payload, timeout=30)
+                response = requests.request(method, url, params={"wait": "true"}, json=payload, timeout=30)
         except requests.RequestException as error:
             # The error text can contain the webhook link, which is a secret.
             problem = f"no connection ({type(error).__name__})"

@@ -11,8 +11,8 @@ from unittest import mock
 import numpy as np
 
 from jarvis_clipper import config, discord_post, night, obs, speech, video, youtube
-from jarvis_clipper.__main__ import COMMANDS_FILE, Clipper, FullRecording
-from jarvis_clipper.phrases import requested_length
+from jarvis_clipper.__main__ import COMMANDS_FILE, Clipper, FullRecording, Request
+from jarvis_clipper.phrases import describe, requested_length, wants_audio_only
 
 HOOK = "https://discord.com/api/webhooks/123/abc-DEF_1"
 
@@ -39,10 +39,24 @@ class LengthTests(unittest.TestCase):
         }.items():
             self.assertEqual(requested_length(text), seconds, text)
 
+    def test_audio_only(self):
+        for text, audio in {
+            "Jarvis, clip the audio.": True,
+            "Jarvis, clip audio of the last 2 minutes": True,
+            "Jarvis, clip the last minute of audio": True,
+            "Jarvis, clip that": False,
+            "My audio is broken. Jarvis, clip that": False,
+        }.items():
+            self.assertEqual(wants_audio_only(text), audio, text)
+        self.assertEqual(requested_length("Jarvis, clip the audio of the last 2 minutes"), 120)
+
+    def test_describes_lengths(self):
+        self.assertEqual([describe(n) for n in (30, 60, 90, 180)], ["30 seconds", "minute", "90 seconds", "3 minutes"])
+
     def test_every_sample_command_works(self):
         lines = COMMANDS_FILE.read_text(encoding="utf-8").splitlines()
         samples = [line.split('"')[1] for line in lines if line.startswith("> ")]
-        self.assertEqual([requested_length(sample) for sample in samples], [30, 15, 60, 120, 180])
+        self.assertEqual([requested_length(sample) for sample in samples], [30, 15, 60, 120, 180, 30, 60])
         self.assertLess(sum(len(line) + 1 for line in lines), 2000)  # Discord's message limit.
 
 
@@ -118,6 +132,8 @@ class DiscordTests(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(b'{"id": "9"}')
 
+            do_PATCH = do_POST
+
             def log_message(self, *args):
                 pass
 
@@ -131,6 +147,15 @@ class DiscordTests(unittest.TestCase):
         url, seen = self.serve(429, 200)
         self.assertEqual(discord_post.post(url, "hello"), "9")
         self.assertEqual(json.loads(seen[1])["allowed_mentions"], {"parse": []})
+
+    def test_adds_a_file_to_an_earlier_message(self):
+        url, seen = self.serve(200)
+        with tempfile.TemporaryDirectory() as folder:
+            clip = Path(folder, "a.mp3")
+            clip.write_bytes(b"sound")
+            discord_post.edit(url, "9", "done", clip)
+        self.assertIn(b"audio/mpeg", seen[0])
+        self.assertIn(b"sound", seen[0])
 
     def test_too_large(self):
         url, _ = self.serve(413)
@@ -286,12 +311,45 @@ class VoiceTests(unittest.TestCase):
 
 
 class PublishTests(unittest.TestCase):
-    def test_a_discord_problem_does_not_stop_the_clipper(self):
-        clipper = Clipper(config.Config(webhook_url=HOOK), None)
-        with mock.patch.object(clipper, "_post", side_effect=discord_post.DiscordError("no")):
-            with self.assertLogs("jarvis_clipper", "ERROR") as logs:
-                clipper.publish(Path("Rivals.mp4"), 30)
-        self.assertIn("Rivals.mp4", logs.output[0])
+    def setUp(self):
+        self.clipper = Clipper(config.Config(webhook_url=HOOK), None)
+        self.request = Request(120, 0, audio=False)
+        self.request.answered.set()
+        self.request.message = "9"
+        for name in ("post", "edit"):
+            patch = mock.patch.object(discord_post, name)
+            setattr(self, name, patch.start())
+            self.addCleanup(patch.stop)
+
+    def test_confirms_straight_away(self):
+        self.post.return_value = "7"
+        self.clipper._notify(self.request, "👂 Heard you.")
+        self.assertEqual(self.request.message, "7")
+
+    def test_adds_the_clip_to_the_confirmation(self):
+        self.request.audio = True
+        self.clipper.publish(self.request, Path("Voices.mp3"), 120)
+        self.assertIn("Voices from the last 2 minutes", self.edit.call_args.args[2])
+        self.assertEqual(self.edit.call_args.args[3], Path("Voices.mp3"))
+        self.post.assert_not_called()
+
+    def test_posts_a_new_message_if_the_confirmation_is_gone(self):
+        self.request.audio = True
+        self.edit.side_effect = discord_post.DiscordError("gone")
+        with self.assertLogs("jarvis_clipper", "WARNING"):
+            self.clipper.publish(self.request, Path("Voices.mp3"), 120)
+        self.assertEqual(self.post.call_args.args[2], Path("Voices.mp3"))
+
+    def test_confirms_the_save_when_clips_are_not_posted(self):
+        self.clipper._config.post_clips_to_discord = False
+        self.clipper.publish(self.request, Path("Rivals.mp4"), 120)
+        self.assertIn("Saved the last 2 minutes", self.edit.call_args.args[2])
+
+    def test_says_when_a_clip_could_not_be_saved(self):
+        self.request.can_rescue = True
+        with mock.patch.object(self.clipper, "save", side_effect=obs.ObsError("closed")), self.assertRaises(obs.ObsError):
+            self.clipper._save_next(self.request)
+        self.assertIn("end of the night", self.edit.call_args.args[2])
 
 
 class RequestTests(unittest.TestCase):
@@ -304,6 +362,19 @@ class RequestTests(unittest.TestCase):
         clipper = Clipper(config.Config(), None)
         heard = [clipper.request(seconds, at) for seconds, at in ((30, 100), (120, 105), (60, 110), (30, 134), (30, 136))]
         self.assertEqual(heard, [True, True, False, False, True])
+
+    def test_audio_and_video_requests_do_not_block_each_other(self):
+        clipper = Clipper(config.Config(), None)
+        self.assertTrue(clipper.request(30, 100))
+        self.assertTrue(clipper.request(30, 102, audio=True))
+        self.assertFalse(clipper.request(30, 104, audio=True))
+
+    def test_a_late_repeat_gets_one_answer(self):
+        clipper = Clipper(config.Config(), None)
+        for at in (100, 102, 110, 112):
+            clipper.request(30, at)
+        notices = [clipper._notices.get_nowait()[1] for _ in range(clipper._notices.qsize())]
+        self.assertEqual(notices, ["👂 Heard you. Clipping the last 30 seconds...", "👍 Already got that one."])
 
 
 if __name__ == "__main__":
