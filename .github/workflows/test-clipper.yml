@@ -1,6 +1,6 @@
 name: Jarvis Clips Tests
 on:
-  pull_request:
+  push:
     paths:
       - 'clipper/**'
       - '.github/workflows/test-clipper.yml'
@@ -8,6 +8,7 @@ on:
 jobs:
   tests:
     runs-on: windows-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: clipper
@@ -16,15 +17,38 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - name: Install dependencies
-        run: pip install -r requirements.txt
-      - name: Check the Windows-only packages load
-        run: python -c "import proctap, pycaw, sounddevice, psutil, google_auth_oauthlib.flow"
-      - name: Add a virtual sound card
+      - name: Build the download
+        run: python build.py
+      - name: Unzip it like a player would
+        run: Expand-Archive build/jarvis-clips.zip "$env:RUNNER_TEMP/My Downloads"
+      - name: Run the tests with the Python that is in it
         run: |
-          git clone --quiet --depth 1 https://github.com/LABSN/sound-ci-helpers.git ../sound
-          ../sound/windows/setup_sound.ps1
-      - name: Run tests
+          $app = "$env:RUNNER_TEMP/My Downloads/Jarvis Clips/app"
+          $env:PYTHONPATH = $PWD
+          & "$app/python/python.exe" -m unittest discover -s tests -t . -v
+      - name: Make a 10-minute recording
+        run: |
+          $app = "$env:RUNNER_TEMP/My Downloads/Jarvis Clips/app"
+          mkdir "$env:RUNNER_TEMP/Videos" | Out-Null
+          & "$app/python/python.exe" -c "from pathlib import Path; from tests.test_make_clips import record, run; import sys; f = Path(sys.argv[1]); record(f / 'part.mkv'); run('-stream_loop', '3', '-i', f / 'part.mkv', '-c', 'copy', f / '2026-12-28 20-00-00.mkv')" "$env:RUNNER_TEMP/Videos"
         env:
-          NEEDS_SOUND: '1'
-        run: python -m unittest discover -s tests -t . -v
+          PYTHONPATH: ${{ github.workspace }}/clipper
+      - name: Drag it onto Make clips
+        shell: cmd
+        run: |
+          echo %time%
+          call "%RUNNER_TEMP%\My Downloads\Jarvis Clips\Make clips.bat" "%RUNNER_TEMP%\Videos\2026-12-28 20-00-00.mkv"
+          echo %time%
+          dir "%RUNNER_TEMP%\Videos\2026-12-28 20-00-00 clips"
+          if not exist "%RUNNER_TEMP%\Videos\2026-12-28 20-00-00 clips\Clip 04*.mp4" exit /b 1
+      - name: Open Make clips and pick the recording
+        timeout-minutes: 5
+        run: |
+          Remove-Item -Recurse "$env:RUNNER_TEMP/Videos/2026-12-28 20-00-00 clips"
+          $run = Start-Process cmd -ArgumentList '/c', "`"`"$env:RUNNER_TEMP\My Downloads\Jarvis Clips\Make clips.bat`"`"" -PassThru
+          $shell = New-Object -ComObject WScript.Shell
+          for ($i = 0; $i -lt 60 -and -not $shell.AppActivate('Choose the recording to make clips from'); $i++) { Start-Sleep 1 }
+          Start-Sleep 2
+          $shell.SendKeys("$env:RUNNER_TEMP\Videos\2026-12-28 20-00-00.mkv{ENTER}")
+          $run.WaitForExit(240000) | Out-Null
+          Get-ChildItem "$env:RUNNER_TEMP/Videos/2026-12-28 20-00-00 clips/Clip 04*.mp4" -ErrorAction Stop

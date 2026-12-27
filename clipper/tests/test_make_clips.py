@@ -1,0 +1,114 @@
+"""Makes a small recording like the ones from OBS, and checks the clips that come out of it."""
+
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+import make_clips
+from make_clips import Clip, Request
+
+HERE = Path(__file__).parent
+FADE = 200  # The picture goes from black to white over this many seconds, so its brightness tells the time.
+
+
+def run(*args):
+    result = subprocess.run(make_clips.ffmpeg(*args), capture_output=True)
+    if result.returncode:
+        raise AssertionError(result.stderr[-1000:].decode(errors="replace"))
+    return result.stdout
+
+
+def record(target, second_track=False):
+    """150 seconds with "Jarvis, clip that" at 50 and "clip the audio of the last 2 minutes" at 130, over talk."""
+    sound = (
+        "[1:a]volume=0.3[talk];[2:a]adelay=50000:all=1[one];[3:a]adelay=130000:all=1[two];"
+        "[talk][one][two]amix=inputs=3:duration=first:normalize=0,aresample=48000,aformat=channel_layouts=stereo"
+    )
+    maps = ["-map", "0:v", "-map", "[mix]"]
+    if second_track:  # The requests are only on the second track, as when the game has the first one.
+        sound += "[mix];[4:a]anull[game]"
+        maps = ["-map", "0:v", "-map", "[game]", "-map", "[mix]"]
+    else:
+        sound += "[mix]"
+    run("-f", "lavfi", "-i", f"color=white:s=640x360:r=30:d=150,fade=t=in:st=0:d={FADE}",
+        "-stream_loop", "-1", "-i", HERE / "chat.wav", "-i", HERE / "request.wav",
+        "-i", HERE / "request-audio-2-minutes.wav", "-f", "lavfi", "-i", "anoisesrc=a=0.02:r=48000:d=150",
+        "-filter_complex", sound, *maps, "-t", "150", "-c:v", "libx264", "-preset", "ultrafast", "-g", "120",
+        "-c:a", "aac", target)
+
+
+def brightness(video, *seek):
+    return np.frombuffer(run(*seek, "-i", video, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"), np.uint8).mean()
+
+
+class MakeClips(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    def test_whole_run(self):
+        recording = self.folder / "2026-12-28 20-00-00 (Rivals & boys).mkv"
+        record(recording)
+        before = recording.read_bytes()
+        clips = make_clips.make_clips(recording)
+        self.assertEqual(recording.read_bytes(), before)
+        # The 2-minute request reaches back over the first one, so both are in one clip.
+        (sound,), (video,) = clips.glob("*.mp3"), clips.glob("*.mp4")
+        self.assertRegex(video.name, r"^Clip 01 at 0h02m1\ds\.mp4$")
+        self.assertAlmostEqual(make_clips.probe(sound)[0], make_clips.probe(video)[0], delta=5)
+
+    def test_clip_shows_the_right_moment_in_sync(self):
+        recording = self.folder / "game.mp4"
+        record(recording)
+        length, tracks = make_clips.probe(recording)
+        request = make_clips.find_requests(recording, length, tracks)[0]
+        self.assertEqual((request.seconds, request.audio), (30, False))
+        self.assertAlmostEqual(request.time, 54, delta=1.5)
+        (clip,) = make_clips.plan_clips([request], length)
+        target = self.folder / "clip.mp4"
+        make_clips.cut(recording, clip, target)
+        clip_length, _ = make_clips.probe(target)
+        # The video can only be cut every 4 seconds, so it may start up to that much early.
+        self.assertGreaterEqual(clip_length, 30)
+        self.assertLessEqual(clip_length, 36)
+        first, last = brightness(recording, "-ss", clip.start), brightness(recording, "-ss", clip.end)
+        self.assertLessEqual(brightness(target), first + 1)
+        self.assertAlmostEqual(brightness(target, "-sseof", "-0.2"), last, delta=3)
+        # The same words are heard at the end of the clip, so sound and picture still line up.
+        again = make_clips.find_requests(target, clip_length, 1)[0]
+        self.assertAlmostEqual(clip_length - again.time, clip.end - request.time, delta=0.8)
+
+    def test_listens_to_every_track(self):
+        recording = self.folder / "tracks.mkv"
+        record(recording, second_track=True)
+        length, tracks = make_clips.probe(recording)
+        self.assertEqual(tracks, 2)
+        found = make_clips.find_requests(recording, length, tracks)
+        self.assertEqual([(r.seconds, r.audio) for r in found], [(30, False), (120, True)])
+
+    def test_unreadable_file(self):
+        broken = self.folder / "broken.mkv"
+        broken.write_bytes(b"not a video")
+        with self.assertRaises(make_clips.Problem):
+            make_clips.make_clips(broken)
+
+
+class PlanClips(unittest.TestCase):
+    def test_separate_moments(self):
+        clips = make_clips.plan_clips([Request(100, 30, False), Request(200, 60, True)], 300)
+        self.assertEqual(clips, [Clip(70, 101, False), Clip(140, 201, True)])
+
+    def test_same_moment_becomes_one_clip(self):
+        clips = make_clips.plan_clips([Request(100, 30, False), Request(103, 60, False), Request(110, 15, True)], 300)
+        self.assertEqual(clips, [Clip(43, 111, True)])
+
+    def test_stays_inside_the_recording(self):
+        self.assertEqual(make_clips.plan_clips([Request(10, 30, False)], 10.5), [Clip(0, 10.5, False)])
+
+
+if __name__ == "__main__":
+    unittest.main()

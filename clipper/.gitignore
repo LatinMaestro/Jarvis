@@ -1,6 +1,1 @@
-config.toml
-clipper.log*
-models/
-.venv/
-youtube_token.json
-client_secret*.json
+/build/

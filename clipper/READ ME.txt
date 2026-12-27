@@ -1,0 +1,26 @@
+JARVIS CLIPS
+
+1. Record the whole night in OBS, with the game, your mic and Discord in the recording.
+2. While you play, anyone says "Jarvis, clip that" right after something good happens.
+3. Stop the recording when you finish.
+4. Open "Make clips" and pick the recording. You can also drag the recording onto it.
+
+The clips go into a new folder next to the recording, called "(recording name) clips".
+Your recording is never changed.
+
+
+WHAT TO SAY
+
+"Jarvis, clip that"                         the last 30 seconds
+"Jarvis, clip the last 15 seconds"          any length from 10 seconds
+"Jarvis, clip the last 2 minutes"           up to 3 minutes
+"Jarvis, clip the audio"                    the clip, plus a sound-only copy
+
+
+GOOD TO KNOW
+
+- Everything happens on this PC. Nothing is sent anywhere and it costs nothing.
+- If a few people ask about the same moment, you get one clip that covers it.
+- Now and then it makes a clip nobody asked for. Just delete it.
+- If a moment is missing, it is still in the full recording.
+- To remove it, delete this folder. Nothing was installed.
