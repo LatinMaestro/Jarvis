@@ -12,59 +12,48 @@ import numpy as np
 
 from jarvis_clipper import call, config, discord_post, night, obs, speech, video, youtube
 from jarvis_clipper.__main__ import COMMANDS_FILE, Clipper, FullRecording, Request
-from jarvis_clipper.phrases import describe, requested_length, wants_audio_only
+from jarvis_clipper.phrases import describe
 
 HOOK = "https://discord.com/api/webhooks/123/abc-DEF_1"
 
 
 class LengthTests(unittest.TestCase):
-    def test_lengths(self):
-        for text, seconds in {
-            "Jarvis, clip that.": 30,
-            "Jarvis, clip the last 15 seconds.": 15,
-            "Jarvis, clip the last forty-five seconds": 45,
-            "Jarvis, clip the last minute": 60,
-            "Jarvis, clip the last 1 minute": 60,
-            "Jarvis, clip the last half a minute": 30,
-            "Jarvis, clip the last minute and a half": 90,
-            "Jarvis, clip the last two minutes": 120,
-            "Jarvis, clip the last two and a half minutes": 150,
-            "Jarvis, clip the last couple of mins": 120,
-            "Jarvis, clip the last 3 minutes": 180,
-            "Jarvis, clip the last 10 minutes": 180,
-            "Service tip for last 20": 20,
-            "Thirty seconds left, hold them off. Jarvis, clip that": 30,
-            "Two minutes to go. Jarvis, clip that": 30,
-            "": 30,
-        }.items():
-            self.assertEqual(requested_length(text), seconds, text)
+    def test_goes_longer_when_torn_between_two_lengths(self):
+        def choose(**chances):
+            return speech.choose_length(np.array([chances.get(f"s{length}", 0.0) for length in speech.LENGTHS]))
 
-    def test_audio_only(self):
-        for text, audio in {
-            "Jarvis, clip the audio.": True,
-            "Jarvis, clip audio of the last 2 minutes": True,
-            "Jarvis, clip the last minute of audio": True,
-            "Jarvis, clip that": False,
-            "My audio is broken. Jarvis, clip that": False,
-        }.items():
-            self.assertEqual(wants_audio_only(text), audio, text)
-        self.assertEqual(requested_length("Jarvis, clip the audio of the last 2 minutes"), 120)
+        self.assertEqual(choose(s120=0.9, s180=0.1), 120)
+        self.assertEqual(choose(s120=0.6, s180=0.4), 180)
+        self.assertEqual(choose(sNone=0.6, s180=0.4), None)
+
+    def test_two_models_agreeing(self):
+        self.assertGreater(speech.agree(0.7, 0.7), 0.8)
+        self.assertAlmostEqual(speech.agree(0.9, 0.1), 0.5)
+        self.assertLess(speech.agree(0.3, 0.6), 0.5)
 
     def test_describes_lengths(self):
         self.assertEqual([describe(n) for n in (30, 60, 90, 180)], ["30 seconds", "minute", "90 seconds", "3 minutes"])
 
-    def test_every_sample_command_works(self):
-        lines = COMMANDS_FILE.read_text(encoding="utf-8").splitlines()
-        samples = [line.split('"')[1] for line in lines if line.startswith("> ")]
-        self.assertEqual([requested_length(sample) for sample in samples], [30, 15, 60, 120, 180, 30, 60])
-        self.assertLess(sum(len(line) + 1 for line in lines), 2000)  # Discord's message limit.
+    def test_the_commands_fit_in_one_discord_message(self):
+        self.assertLess(len(COMMANDS_FILE.read_text(encoding="utf-8")), 2000)
+
+    def test_handles_a_request(self):
+        for read, expected in (((0.9, None, False), (30, False)), ((0.9, 180, True), (120, True)), (OSError("broken"), (30, False))):
+            reader = mock.Mock()
+            reader.read.side_effect = [read]
+            jobs, heard = mock.Mock(), []
+            jobs.get.side_effect = [("call", np.zeros(16000, np.float32), 5.0, 0.6), KeyboardInterrupt]
+            settings = config.Config(max_seconds=120, save_request_voices=False)
+            with mock.patch.object(speech, "log"), self.assertRaises(KeyboardInterrupt):
+                speech.handle_requests(reader, jobs, settings, lambda *request: heard.append(request))
+            self.assertEqual(heard, [(expected[0], 5.0, expected[1], "call")])
 
 
 class SpotterTests(unittest.TestCase):
     def requests(self, *scores, sound=0.1):
         """Feed one half-second step for each score."""
         scores, found = list(scores), []
-        spotter = speech.Spotter(lambda window: scores.pop(0), 0.6, lambda samples, delay: found.append((len(samples), delay)))
+        spotter = speech.Spotter(lambda window: scores.pop(0), 0.6, lambda samples, delay, score: found.append((len(samples), delay)))
         for _ in range(len(scores) + 6):
             if not scores:
                 scores.append(0.0)
@@ -81,14 +70,14 @@ class SpotterTests(unittest.TestCase):
     def test_skips_silence(self):
         self.assertEqual(self.requests(0.99, 0.99, sound=0.0), [])
 
-    def test_the_real_detector(self):
-        for name, expected in (("request.wav", 1), ("chat.wav", 0)):
+    def test_the_real_models(self):
+        for name, expected in (("request.wav", [(None, False)]), ("request-audio-2-minutes.wav", [(120, True)]), ("chat.wav", [])):
             with wave.open(str(Path(__file__).with_name(name))) as file:
                 sound = np.frombuffer(file.readframes(file.getnframes()), np.int16).astype(np.float32) / 32768
             found = []
-            spotter = speech.Spotter(speech.Detector().score, config.Config().sensitivity_threshold, lambda *a: found.append(a))
+            spotter = speech.Spotter(speech.Detector().score, config.Config().sensitivity_threshold, lambda sound, delay, score: found.append(speech.Reader().read(sound)[1:]))
             spotter.feed(np.concatenate([sound, np.zeros(4 * speech.RATE, np.float32)]))
-            self.assertEqual(len(found), expected, name)
+            self.assertEqual(found, expected, name)
 
     def test_resampling(self):
         stereo = np.repeat(np.sin(np.arange(4800) * 2 * np.pi * 440 / 48000).astype(np.float32), 2)

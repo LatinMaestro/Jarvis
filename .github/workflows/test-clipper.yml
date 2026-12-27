@@ -19,7 +19,7 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
       - name: Check the Windows-only packages load
-        run: python -c "import proctap, pycaw, sherpa_onnx, sounddevice, psutil, google_auth_oauthlib.flow"
+        run: python -c "import proctap, pycaw, sounddevice, psutil, google_auth_oauthlib.flow"
       - name: Add a virtual sound card
         run: |
           git clone --quiet --depth 1 https://github.com/LABSN/sound-ci-helpers.git ../sound

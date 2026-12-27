@@ -14,7 +14,7 @@ Do parts 1 and 2 to get clips in Discord. Part 3 adds the end-of-night YouTube v
 1. In Discord on your PC, create a text channel for the clips.
 2. Hover over the channel and click the cog (**Edit Channel**). Go to **Integrations > Webhooks > New Webhook**, click the new webhook, then **Copy Webhook URL**. Treat this link like a password, because anyone who has it can post in the channel.
 3. Open Marvel Rivals and join a Discord call, so OBS can find both. Keep OBS open.
-4. Double-click `setup.bat` in the `clipper` folder and paste the webhook link when it asks. The first run downloads the speech model, so it takes a few minutes.
+4. Double-click `setup.bat` in the `clipper` folder and paste the webhook link when it asks. The first run installs what it needs, so it takes a few minutes.
 5. Look at OBS. You should see your game, and the bars for **Rivals sound**, **Discord call** and your mic should move.
 6. Double-click `test-clip.bat`. A 10-second clip should appear in the clips channel.
 7. Double-click `post-commands.bat` to post the commands for the boys, then pin that message. To get a pop-up when Jarvis hears a request, each person sets the channel's notifications to **All Messages** (hold the channel on a phone, or right-click it on a PC). Do this before the first real session, so everyone knows the call is being listened to and can end up in clips.
@@ -89,7 +89,7 @@ Double-click `check.bat` first. It tests each part and says what to fix.
 | You asked for a clip in a call, but it was not posted | You were probably muted in Discord, which can look the same as not being in a call. The clip is in the night's folder. Unmute before you ask, or let someone else in the call ask. |
 | It makes clips nobody asked for | In `config.toml`, raise `sensitivity_threshold` a little, such as from 0.5 to 0.6. |
 | It ignores a second request | It waits 30 seconds after each clip, so several people asking makes one clip. Asking for a longer clip still works. Change `cooldown_seconds` in `config.toml`. |
-| The clip is 30 seconds when someone asked for longer | The length was drowned out by other voices, so it used the usual length. |
+| The clip is the wrong length | The length was hard to hear over other voices. If it is torn between two, it picks the longer one. The full recording still has everything. |
 | A clip has your voice while you were muted | OBS records your mic even when Discord mutes it. Mute the mic in OBS too. |
 | You do not want clips posted in Discord | Set `post_clips_to_discord = false` in `config.toml`. They are still saved for the night's video. To turn off the "Heard you" messages too, set `confirm_in_discord = false`. |
 | An audio clip has game sound in it | Run `setup.bat` again, so OBS keeps the voices on their own sound track. |

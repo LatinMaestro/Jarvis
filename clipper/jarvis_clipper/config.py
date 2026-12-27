@@ -10,7 +10,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT / "config.toml"
-MODELS_DIR = ROOT / "models"
 
 
 class ConfigError(Exception):
@@ -24,8 +23,6 @@ class Config:
     max_seconds: int = 180
     # Free servers allow 20 MB a file. Raise this if the server is boosted.
     upload_limit_mb: float = 20
-    # Works out the clip length. "small.en" is more accurate, "base.en" is lighter.
-    speech_model: str = "small.en"
     # How sure it must be that someone said "Jarvis, clip", from 0 to 1. Higher means fewer false clips but more misses.
     sensitivity_threshold: float = 0.5
     # After a request is accepted, further requests within this time count as the same moment.
@@ -53,8 +50,6 @@ def load(path=CONFIG_PATH):
     known = {field.name for field in fields(Config)}
     config = Config(**{key: value for key, value in data.items() if key in known})
     check_webhook(config.webhook_url)
-    if config.speech_model not in ("small.en", "base.en"):
-        raise ConfigError('speech_model in config.toml must be "small.en" or "base.en".')
     return config
 
 

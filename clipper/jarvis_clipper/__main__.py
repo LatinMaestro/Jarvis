@@ -231,8 +231,6 @@ def recordings_folder(config):
 
 
 def cmd_setup():
-    from . import speech
-
     try:
         config = settings.load()
         print("Found your existing settings and kept them. To change them, edit config.toml.")
@@ -242,7 +240,6 @@ def cmd_setup():
         config = settings.Config(webhook_url=input("> ").strip())
         settings.check_webhook(config.webhook_url)
         settings.save(config)
-    speech.download_models(config.speech_model)
     client = connect()
     print("Setting up OBS. Your existing OBS profiles and scenes are not changed.")
     recordings = recordings_folder(config)
@@ -319,7 +316,7 @@ def cmd_check():
     checks = [
         ("OBS is recording", lambda: connect().ensure_replay()),
         ("Video encoder", lambda: video.best_encoder()[0]),
-        ("Speech recognition", lambda: (speech.Detector(), speech.Recogniser(config.speech_model)) and None),
+        ("Speech recognition", lambda: (speech.Detector(), speech.Reader()) and None),
     ]
     for name, check in checks:
         try:
@@ -364,19 +361,19 @@ def cmd_run():
 
     lower_priority()
     print("Loading speech recognition...")
-    recogniser = speech.Recogniser(config.speech_model)
+    reader = speech.Reader()
     detector = speech.Detector()
     jobs = queue.Queue()
     threading.Thread(
-        target=speech.handle_requests, args=(recogniser, jobs, config, clipper.request), daemon=True
+        target=speech.handle_requests, args=(reader, jobs, config, clipper.request), daemon=True
     ).start()
 
-    call_listener = speech.Listener("call", detector, config.sensitivity_threshold, jobs)
+    call_listener = speech.Listener("call", detector, jobs)
     call_listener.start()
     discord = speech.DiscordCall(call_listener)
     mic = None
     if config.listen_to_my_mic:
-        mic_listener = speech.Listener("mic", detector, config.sensitivity_threshold, jobs)
+        mic_listener = speech.Listener("mic", detector, jobs)
         mic_listener.start()
         mic = speech.Mic(mic_listener)
 

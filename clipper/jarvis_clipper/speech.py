@@ -2,10 +2,8 @@
 
 import logging
 import queue
-import tarfile
 import threading
 import time
-import urllib.request
 import wave
 from pathlib import Path
 
@@ -13,57 +11,30 @@ import numpy as np
 
 from . import night
 from .call import DISCORD
-from .config import MODELS_DIR
-from .phrases import requested_length, wants_audio_only
 
 log = logging.getLogger(__name__)
 
 RATE = 16000
 DETECTOR_PATH = Path(__file__).with_name("jarvis_clip.onnx")
+READER_PATH = Path(__file__).with_name("jarvis_length.onnx")
 WINDOW = 4.0  # Seconds of sound the detector looks at.
 STEP = 0.5
 AFTER = 3.0  # Keep listening this long after "Jarvis, clip", to catch "the audio of the last two minutes".
+PEAK = 1.0  # The detector is surest within this long after it first notices the phrase.
 QUIET = 0.003
+# The detector looks at everything, so it lets unclear requests through, and the reader then rejects the false ones.
+SPOT_THRESHOLD = 0.2
 VOICES_FOLDER = "Request voices"
-_RELEASES = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
+# The lengths it can tell apart, in seconds. None means that nobody said a length.
+LENGTHS = (None, 10, 15, 20, 25, 30, 40, 45, 50, 60, 90, 120, 150, 180)
 
 
-def download_models(name):
-    MODELS_DIR.mkdir(exist_ok=True)
-    if not (MODELS_DIR / f"sherpa-onnx-whisper-{name}" / f"{name}-tokens.txt").exists():
-        archive = MODELS_DIR / "speech.tar.bz2"
-        _download(f"sherpa-onnx-whisper-{name}.tar.bz2", archive)
-        with tarfile.open(archive) as tar:
-            # Skip the large uncompressed copies and the samples.
-            wanted = [m for m in tar.getmembers() if m.name.endswith((".int8.onnx", "tokens.txt"))]
-            tar.extractall(MODELS_DIR, members=wanted, filter="data")
-        archive.unlink()
+def _load(path):
+    import onnxruntime
 
-
-def _download(name, target):
-    print(f"Downloading {name}. This happens once.")
-    partial = target.with_suffix(".part")
-    urllib.request.urlretrieve(_RELEASES + name, partial)
-    partial.replace(target)
-
-
-class Recogniser:
-    def __init__(self, name):
-        import sherpa_onnx
-
-        folder = MODELS_DIR / f"sherpa-onnx-whisper-{name}"
-        self._model = sherpa_onnx.OfflineRecognizer.from_whisper(
-            str(folder / f"{name}-encoder.int8.onnx"),
-            str(folder / f"{name}-decoder.int8.onnx"),
-            str(folder / f"{name}-tokens.txt"),
-            num_threads=2,
-        )
-
-    def text(self, samples):
-        stream = self._model.create_stream()
-        stream.accept_waveform(RATE, samples)
-        self._model.decode_stream(stream)
-        return stream.result.text.strip()
+    options = onnxruntime.SessionOptions()
+    options.intra_op_num_threads = 1
+    return onnxruntime.InferenceSession(str(path), options, ["CPUExecutionProvider"])
 
 
 class Detector:
@@ -74,21 +45,46 @@ class Detector:
     """
 
     def __init__(self):
-        import onnxruntime
-
-        options = onnxruntime.SessionOptions()
-        options.intra_op_num_threads = 1
-        self._session = onnxruntime.InferenceSession(str(DETECTOR_PATH), options, ["CPUExecutionProvider"])
+        self._session = _load(DETECTOR_PATH)
 
     def score(self, window):
         """Return how sure it is, from 0 to 1, that the phrase is somewhere in `window`."""
         return float(self._session.run(None, {"audio": window[None]})[0][0])
 
 
-class Spotter:
-    """Runs the detector over a stream of audio. Calls `on_request(samples, delay)` once for each request.
+class Reader:
+    """Double-checks a request, and works out how long a clip to make and whether they want just the voices.
 
-    `samples` is the sound around the request, and `delay` is how long ago the request was spotted.
+    It was trained on requests with other people talking over them. Transcribing the sound mostly gave the words of
+    whoever was loudest.
+    """
+
+    def __init__(self):
+        self._session = _load(READER_PATH)
+
+    def read(self, samples):
+        """Return (how sure it is that this is a request, seconds or None if nobody said a length, voices only?)."""
+        lengths, audio, sure = self._session.run(None, {"audio": samples[None]})
+        return float(sure[0]), choose_length(lengths[0]), bool(audio[0] > 0.5)
+
+
+def choose_length(chances):
+    """Pick a length from how likely each one is. If torn, prefer the longer, so the clip still has the moment in it."""
+    if chances[0] > 0.5:
+        return None
+    total = 0.0
+    for length, chance in zip(LENGTHS[1:], chances[1:]):
+        total += chance
+        if total >= 0.7 * chances[1:].sum():
+            break
+    return length
+
+
+class Spotter:
+    """Runs the detector over a stream of audio. Calls `on_request(samples, delay, score)` once for each request.
+
+    `samples` is the sound around the request, `delay` is how long ago it was spotted, and `score` is how sure the
+    detector was.
     """
 
     def __init__(self, score, threshold, on_request):
@@ -99,6 +95,7 @@ class Spotter:
         self._new = 0
         self._previous = 0.0
         self._wait = None
+        self._spotted = 0.0
 
     def feed(self, samples):
         step = int(STEP * RATE)
@@ -113,27 +110,32 @@ class Spotter:
     def _step(self):
         if self._wait is not None:
             self._wait += STEP
+            if self._wait <= PEAK:
+                self._spotted = max(self._spotted, self._look())
             if self._wait >= AFTER:
-                self._on_request(self._recent.copy(), self._wait)
+                self._on_request(self._recent.copy(), self._wait, self._spotted)
                 self._wait = None
                 self._previous = 0.0
-                # Forget the phrase, so it is not spotted a second time.
-                self._recent[:] = 0
+                # Forget the phrase, so it is not spotted a second time, but keep what was said since.
+                self._recent[: -int((AFTER - STEP) * RATE)] = 0
             return
+        self._spotted = self._look()
+        if self._spotted > self._threshold:
+            self._wait = 0.0
+
+    def _look(self):
         window = self._recent[-int(WINDOW * RATE) :]
         score = self._score(window) if np.abs(window).max() > QUIET else 0.0
         # Two looks in a row must agree, which removes most false alarms.
-        if min(score, self._previous) > self._threshold:
-            self._wait = 0.0
-        self._previous = score
+        both, self._previous = min(score, self._previous), score
+        return both
 
 
 class Listener:
     """Runs one audio source. All sources share one queue for working out the clip length."""
 
-    def __init__(self, name, detector, threshold, jobs):
+    def __init__(self, name, detector, jobs):
         self.name = name
-        self._threshold = threshold
         self._detector = detector
         self._chunks = queue.Queue(maxsize=500)
         self._jobs = jobs
@@ -149,7 +151,7 @@ class Listener:
             pass
 
     def _run(self):
-        spotter = Spotter(self._detector.score, self._threshold, self._heard)
+        spotter = Spotter(self._detector.score, SPOT_THRESHOLD, self._heard)
         while True:
             try:
                 spotter.feed(self._chunks.get(timeout=0.2))
@@ -157,20 +159,28 @@ class Listener:
                 # Windows sends nothing at all while the call is silent, so fill the gap.
                 spotter.feed(np.zeros(int(0.2 * RATE), np.float32))
 
-    def _heard(self, samples, delay):
-        self._jobs.put((self.name, samples, time.monotonic() - delay))
+    def _heard(self, samples, delay, score):
+        self._jobs.put((self.name, samples, time.monotonic() - delay, score))
 
 
-def handle_requests(recogniser, jobs, config, on_request):
+def agree(first, second):
+    """Combine how sure two models are. Both being fairly sure counts for more than either alone."""
+    yes, no = first * second, (1 - first) * (1 - second)
+    return yes / (yes + no) if yes + no else 0.5
+
+
+def handle_requests(reader, jobs, config, on_request):
     while True:
-        source, samples, spoken_at = jobs.get()
+        source, samples, spoken_at, spotted = jobs.get()
         try:
-            text = recogniser.text(samples)
+            sure, seconds, audio = reader.read(samples)
+            sure = agree(spotted, sure)
         except Exception:
-            log.exception("Could not work out the clip length, so using the usual one")
-            text = ""
-        seconds = requested_length(text, config.default_seconds, config.max_seconds)
-        audio = wants_audio_only(text)
+            log.exception("Could not double-check a request, so making the usual clip")
+            sure, seconds, audio = 1.0, None, False
+        if sure < config.sensitivity_threshold:
+            continue
+        seconds = min(seconds or config.default_seconds, config.max_seconds)
         if on_request(seconds, spoken_at, audio, source):
             log.info("Heard a request: last %s seconds%s", seconds, ", voices only" if audio else "")
         if config.save_request_voices:

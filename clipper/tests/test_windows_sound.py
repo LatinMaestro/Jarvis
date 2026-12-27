@@ -9,7 +9,7 @@ import time
 import unittest
 from pathlib import Path
 
-from jarvis_clipper import call, config, speech
+from jarvis_clipper import call, speech
 
 STAND_IN = """
 import sys, time, wave
@@ -79,8 +79,7 @@ class WindowsSoundTests(unittest.TestCase):
 
     def test_hears_a_request_from_discord_and_from_the_mic(self):
         jobs, detector = queue.Queue(), speech.Detector()
-        listeners = {name: speech.Listener(name, detector, config.Config().sensitivity_threshold, jobs)
-                     for name in ("call", "mic")}
+        listeners = {name: speech.Listener(name, detector, jobs) for name in ("call", "mic")}
         for listener in listeners.values():
             listener.start()
         mic, discord = speech.Mic(listeners["mic"]), speech.DiscordCall(listeners["call"])
