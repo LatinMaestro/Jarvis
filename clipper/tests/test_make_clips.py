@@ -116,6 +116,15 @@ class MakeClips(unittest.TestCase):
         found = make_clips.find_requests(recording, length, tracks)
         self.assertEqual([(r.seconds, r.audio) for r in found], [(30, False), (120, True)])
 
+    def test_other_words(self):
+        """It hears "Jarvis, save that", but does not react to "Travis, grab that"."""
+        recording = self.folder / "words.wav"
+        run("-i", HERE / "request-save.wav", "-i", HERE / "not-a-request.wav", "-filter_complex",
+            "[0:a]adelay=40000[one];[1:a]adelay=20000[two];[one][two]amix=inputs=2:normalize=0,apad=whole_dur=60", recording)
+        found = make_clips.find_requests(recording, 60, 1)
+        self.assertEqual([(r.seconds, r.audio) for r in found], [(30, False)])
+        self.assertAlmostEqual(found[0].time, 41.5, delta=1.5)
+
     def test_unreadable_file(self):
         broken = self.folder / "broken.mkv"
         broken.write_bytes(b"not a video")

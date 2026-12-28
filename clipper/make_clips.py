@@ -1,4 +1,4 @@
-"""Find every "Jarvis, clip that" in a finished recording, and cut out the moment before each one."""
+"""Find every "Jarvis, clip that", or grab, record, save and so on, in a finished recording, and cut out the moment before each one."""
 
 import os
 import re
@@ -21,8 +21,10 @@ STEP = RATE // 2
 AFTER = 3 * RATE  # What is said after "Jarvis, clip" can hold the length: "the last two minutes".
 BLOCK = 300 * RATE
 QUIET = 0.003
-SPOT_THRESHOLD = 0.2  # Low, because the reader then rejects the false ones.
-SURE_THRESHOLD = 0.5
+SPOT_THRESHOLD = 0.2  # From here on, something may be a request, so the reader has a listen too.
+HEARD_THRESHOLD = 0.7  # The detector is sure enough by itself.
+# The reader only knows "clip" for certain, so it can add a request that the detector doubts, but never reject one.
+READER_THRESHOLD = 0.9
 USUAL_SECONDS = 30
 EXTRA_SECONDS = 1  # Lets the person finish talking.
 # The lengths the reader can tell apart, in seconds. None means that nobody said a length.
@@ -104,9 +106,8 @@ class Finder:
             if both[i] <= SPOT_THRESHOLD or self._offset + end < self._next:
                 continue
             sure, seconds, audio = self._read(end)
-            sure = agree(max(both[i : i + 3]), sure)
-            self._next = self._offset + end + WINDOW
-            if sure >= SURE_THRESHOLD:
+            if max(both[i : i + 3]) >= HEARD_THRESHOLD or sure >= READER_THRESHOLD:
+                self._next = self._offset + end + WINDOW
                 found.append(Request((self._offset + end) / RATE, seconds, audio))
         self._scores = scores
         keep = ends.start + len(ends) * STEP - first
@@ -124,12 +125,6 @@ class Finder:
         window = self._sound[end - WINDOW : end + AFTER]
         lengths, audio, sure = self._reader.run(None, {"audio": window[None]})
         return float(sure[0]), choose_length(lengths[0]), bool(audio[0] > 0.5)
-
-
-def agree(first, second):
-    """Combine how sure two models are. Both being fairly sure counts for more than either alone."""
-    yes, no = first * second, (1 - first) * (1 - second)
-    return yes / (yes + no) if yes + no else 0.5
 
 
 def choose_length(chances):

@@ -20,6 +20,9 @@ WHAT TO SAY
 "Jarvis, clip the last 2 minutes"           up to 3 minutes
 "Jarvis, clip the audio"                    the clip, plus a sound-only copy
 
+You can swap "clip" for grab, record, save, capture, get, catch, snip or keep.
+"Clip that, Jarvis" works too, and so does "Jarvis, can you clip that". It has to hear "Jarvis".
+
 
 GOOD TO KNOW
 
