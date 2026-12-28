@@ -232,7 +232,7 @@ def choose_recordings():
         "Add-Type -AssemblyName System.Windows.Forms;"
         "[Console]::OutputEncoding = [Text.Encoding]::UTF8;"
         "$d = New-Object System.Windows.Forms.OpenFileDialog;"
-        "$d.Title = 'Choose the recording to make clips from'; $d.Multiselect = $true;"
+        "$d.Title = 'Choose a recording'; $d.Multiselect = $true;"
         "$d.InitialDirectory = [Environment]::GetFolderPath('MyVideos');"
         "$d.Filter = 'Recordings|*.mkv;*.mp4;*.mov;*.flv;*.ts;*.m4v|All files|*.*';"
         "$owner = New-Object System.Windows.Forms.Form -Property @{TopMost = $true};"

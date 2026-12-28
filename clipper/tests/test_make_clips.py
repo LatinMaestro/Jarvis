@@ -4,11 +4,13 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
 import join_clips
 import make_clips
+import save_voices
 from make_clips import Clip, Request
 
 HERE = Path(__file__).parent
@@ -115,6 +117,19 @@ class MakeClips(unittest.TestCase):
         self.assertEqual(tracks, 2)
         found = make_clips.find_requests(recording, length, tracks)
         self.assertEqual([(r.seconds, r.audio) for r in found], [(30, False), (120, True)])
+
+    def test_save_voices(self):
+        recording = self.folder / "night.mkv"
+        record(recording, second_track=True)
+        with mock.patch.object(save_voices, "PART_SECONDS", 60):
+            folder = save_voices.save_voices(recording)
+        parts = sorted(folder.iterdir())
+        self.assertEqual([part.name for part in parts], [f"Voices part {n}.mp3" for n in (1, 2, 3)])
+        self.assertAlmostEqual(sum(make_clips.probe(part)[0] for part in parts), 150, delta=1)
+        self.assertLess(parts[0].stat().st_size, 400_000)
+        # The sound is still good enough to hear the request that was on the second track.
+        found = make_clips.find_requests(parts[0], 60, 1)
+        self.assertEqual([(r.seconds, r.audio) for r in found], [(30, False)])
 
     def test_other_words(self):
         """It hears "Jarvis, save that", but does not react to "Travis, grab that"."""
