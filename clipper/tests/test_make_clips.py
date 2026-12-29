@@ -8,6 +8,7 @@ from unittest import mock
 
 import numpy as np
 
+import fix_clips
 import join_clips
 import make_clips
 import save_voices
@@ -110,6 +111,38 @@ class MakeClips(unittest.TestCase):
         with self.assertRaises(make_clips.Problem):
             join_clips.join_clips([self.folder])
 
+    def test_fix_clips(self):
+        recording = self.folder / "night.mkv"
+        record(recording)
+        for module in (make_clips, fix_clips, join_clips):
+            patch = mock.patch.object(module, "LAST_CLIPS", self.folder / "last-clips.txt")
+            patch.start()
+            self.addCleanup(patch.stop)
+        with mock.patch("sys.argv", ["fix_clips.py", str(recording)]):
+            # Make clips that end at 1m40s and 0m50s, then make the first in the list (0m50s) 15 seconds longer at the start
+            # and 5 at the end.
+            answers = ["2", "1:40", "20", "2", "50 s", "", "1", "1", "", "5", ""]
+            with mock.patch("builtins.input", side_effect=answers):
+                self.assertEqual(fix_clips.main(), 0)
+            (folder,) = join_clips.chosen_folders([])
+        clips = sorted(folder.iterdir())
+        self.assertEqual([clip.name for clip in clips], ["Clip 01 at 0h01m40s.mp4", "Clip 02 at 0h00m55s.mp4"])
+        # Each may start up to 4 seconds early, and the longer one keeps one second more at the end.
+        lengths = [make_clips.probe(clip)[0] for clip in clips]
+        self.assertTrue(20 <= lengths[0] <= 24.5 and 51 <= lengths[1] <= 56, lengths)
+        for clip, end in zip(clips, (100, 56)):
+            self.assertAlmostEqual(brightness(clip, "-sseof", "-0.1"), brightness(recording, "-ss", end - 0.1), delta=1)
+        # They are joined in the order of the night: the one from 0m55s comes first.
+        joined = join_clips.join_clips([folder])
+        self.assertAlmostEqual(brightness(joined, "-ss", lengths[1] - 0.5), brightness(recording, "-ss", 55.5), delta=1)
+
+    def test_fix_clips_outside_the_recording(self):
+        recording = self.folder / "night.mkv"
+        record(recording)
+        with self.assertRaises(make_clips.Problem):
+            fix_clips.add_clip(recording, 151, 30)
+        self.assertLessEqual(make_clips.probe(fix_clips.add_clip(recording, 10, 30))[0], 10.2)
+
     def test_listens_to_every_track(self):
         recording = self.folder / "tracks.mkv"
         record(recording, second_track=True)
@@ -145,6 +178,16 @@ class MakeClips(unittest.TestCase):
         broken.write_bytes(b"not a video")
         with self.assertRaises(make_clips.Problem):
             make_clips.make_clips(broken)
+
+
+class ParseTime(unittest.TestCase):
+    def test_ways_to_type_a_time(self):
+        for text, seconds in {"46:41": 2801, "1:05:13": 3913, "20m 00s": 1200, "46m 41 secs": 2801, "1h05m13s": 3913,
+                              "1 min": 60, "90 seconds": 90, "2 minutes": 120}.items():
+            self.assertEqual(fix_clips.parse_time(text), seconds, text)
+        self.assertEqual(fix_clips.parse_time("45", "s"), 45)
+        for text in ("45", "", "soon", "46:4:1:2", "-5", "m"):
+            self.assertIsNone(fix_clips.parse_time(text), text)
 
 
 class PlanClips(unittest.TestCase):

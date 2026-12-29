@@ -9,7 +9,8 @@ The clips go into a new folder next to the recording, called "(recording name) c
 Your recording is never changed.
 
 5. Look through the clips and delete any you do not want.
-6. Open "Join clips". It joins the rest into one video called "Full night", in the same folder.
+6. Is a clip too short, or is one missing? Open "Fix clips". See below.
+7. Open "Join clips". It joins the rest into one video called "Full night", in the same folder.
    For an older night, drag its clips folder onto "Join clips" instead.
 
 
@@ -24,6 +25,19 @@ You can swap "clip" for grab, record, save, capture, get, catch, snip or keep.
 "Clip that, Jarvis" works too, and so does "Jarvis, can you clip that". It has to hear "Jarvis".
 
 
+FIXING CLIPS
+
+"Fix clips" asks what you want to do:
+
+1. Make a clip longer. Pick the clip, then type how many seconds to add before it and after it.
+2. Make a new clip from a time. Type the time in the recording where the clip should end, like 46:41,
+   and how far back it should go, like 30 or 1 min.
+
+Do as many as you like, then press Enter to finish. Clips you delete stay deleted.
+It cuts from the recording again, so keep the recording where it is, next to its clips folder.
+For an older night, drag its recording or its clips folder onto "Fix clips".
+
+
 HELPING IT HEAR YOUR GROUP
 
 "Save voices" turns a recording into small sound-only files, in a folder next to the recording.
@@ -35,6 +49,6 @@ GOOD TO KNOW
 
 - Everything happens on this PC. Nothing is sent anywhere and it costs nothing.
 - If a few people ask about the same moment, you get one clip that covers it.
-- Now and then it makes a clip nobody asked for. Just delete it.
+- It makes some clips nobody asked for, so that it misses fewer real ones. Just delete them.
 - If a moment is missing, it is still in the full recording.
 - To remove it, delete this folder. Nothing was installed.

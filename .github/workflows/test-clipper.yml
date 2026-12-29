@@ -41,6 +41,13 @@ jobs:
           echo %time%
           dir "%RUNNER_TEMP%\Videos\2026-12-28 20-00-00 clips"
           if not exist "%RUNNER_TEMP%\Videos\2026-12-28 20-00-00 clips\Clip 04*.mp4" exit /b 1
+      - name: Open Fix clips
+        shell: cmd
+        run: |
+          (echo 2& echo 9:50& echo 1 min& echo 1& echo 1& echo 15& echo 0& echo.) > "%RUNNER_TEMP%\answers.txt"
+          call "%RUNNER_TEMP%\My Downloads\Jarvis Clips\Fix clips.bat" < "%RUNNER_TEMP%\answers.txt"
+          dir "%RUNNER_TEMP%\Videos\2026-12-28 20-00-00 clips"
+          if not exist "%RUNNER_TEMP%\Videos\2026-12-28 20-00-00 clips\Clip 05 at 0h09m50s.mp4" exit /b 1
       - name: Open Join clips
         shell: cmd
         run: |

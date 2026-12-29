@@ -48,9 +48,9 @@ def main():
             shutil.copy(library, python)
     shutil.rmtree(runtime)
 
-    for name in ("make_clips.py", "join_clips.py", "save_voices.py", "jarvis_clip.onnx", "jarvis_length.onnx"):
+    for name in ("make_clips.py", "fix_clips.py", "join_clips.py", "save_voices.py", "jarvis_clip.onnx", "jarvis_length.onnx"):
         shutil.copy(HERE / name, folder / "app")
-    for name in ("Make clips.bat", "Join clips.bat", "Save voices.bat", "READ ME.txt"):
+    for name in ("Make clips.bat", "Fix clips.bat", "Join clips.bat", "Save voices.bat", "READ ME.txt"):
         text = (HERE / name).read_text(encoding="utf-8")
         (folder / name).write_text(text, encoding="utf-8", newline="\r\n")
     shutil.make_archive(build / "jarvis-clips", "zip", build, folder.name)

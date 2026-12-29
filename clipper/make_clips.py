@@ -14,7 +14,7 @@ import numpy as np
 import onnxruntime
 
 HERE = Path(__file__).parent
-LAST_CLIPS = HERE / "last-clips.txt"  # Tells join_clips.py which folders the last run made.
+LAST_CLIPS = HERE / "last-clips.txt"  # Tells the other buttons which folders the last run made.
 RATE = 16000
 WINDOW = 4 * RATE  # The sound the detector looks at.
 STEP = RATE // 2
@@ -22,7 +22,8 @@ AFTER = 3 * RATE  # What is said after "Jarvis, clip" can hold the length: "the 
 BLOCK = 300 * RATE
 QUIET = 0.003
 SPOT_THRESHOLD = 0.2  # From here on, something may be a request, so the reader has a listen too.
-HEARD_THRESHOLD = 0.7  # The detector is sure enough by itself.
+# Low, because a false clip is easier to delete than a missed one is to find.
+HEARD_THRESHOLD = 0.35
 # The reader only knows "clip" for certain, so it can add a request that the detector doubts, but never reject one.
 READER_THRESHOLD = 0.9
 USUAL_SECONDS = 30
@@ -174,6 +175,27 @@ def clock(seconds):
     return f"{int(seconds) // 3600}h{int(seconds) // 60 % 60:02}m{int(seconds) % 60:02}s"
 
 
+def clip_name(number, end):
+    return f"Clip {number:02} at {clock(end)}"
+
+
+def clip_time(clip):
+    """The time in the recording where a clip ends, in seconds, from its name."""
+    found = re.search(r" at (\d+)h(\d+)m(\d+)s", clip.stem)
+    return int(found[1]) * 3600 + int(found[2]) * 60 + int(found[3]) if found else None
+
+
+def clips_folder(recording):
+    return recording.with_name(f"{recording.stem} clips")
+
+
+def remember(folders, add=False):
+    """Note which folders of clips are the latest, for the other buttons."""
+    if add and LAST_CLIPS.exists() and str(folders[0]) in LAST_CLIPS.read_text(encoding="utf-8").splitlines():
+        return
+    LAST_CLIPS.write_text("\n".join(map(str, folders)), encoding="utf-8")
+
+
 def cut_point(recording, moment):
     """Return the last time up to `moment` where the video can be cut without encoding it again."""
     first = subprocess.run(
@@ -213,11 +235,12 @@ def make_clips(recording):
     print()
     if not clips:
         print('  Nobody said "Jarvis, clip that" in this one, as far as I can hear.')
+        print('  To make a clip yourself, drag this recording onto "Fix clips".')
         return None
-    folder = recording.with_name(f"{recording.stem} clips")
+    folder = clips_folder(recording)
     folder.mkdir(exist_ok=True)
     for number, clip in enumerate(clips, 1):
-        name = f"Clip {number:02} at {clock(clip.end)}"
+        name = clip_name(number, clip.end)
         cut(recording, clip, folder / f"{name}.mp4")
         if clip.audio:
             cut(recording, clip, folder / f"{name}.mp3")
@@ -263,8 +286,9 @@ def main():
             print(f"\n  {recording.name}: {error}")
             failed = True
     if folders:
-        LAST_CLIPS.write_text("\n".join(map(str, folders)), encoding="utf-8")
-        print('\nDelete any clips you do not want, then open "Join clips" to make one video of the rest.')
+        remember(folders)
+        print('\nDelete any clips you do not want. To make one longer, or add one that is missing, open "Fix clips".')
+        print('Then open "Join clips" to make one video of them.')
     return int(failed)
 
 

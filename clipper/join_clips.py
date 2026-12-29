@@ -6,7 +6,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from make_clips import LAST_CLIPS, Problem, clock, ffmpeg, probe, show
+from make_clips import LAST_CLIPS, Problem, clip_time, clock, ffmpeg, probe, show
 
 JOINED = "Full night.mp4"
 
@@ -18,9 +18,14 @@ def picture(clip):
     return video.groups() if video else None
 
 
+def order(clip):
+    """By time in the recording. The numbers are not in order once clips were added by hand."""
+    return clip_time(clip) or 0, clip.name
+
+
 def join_clips(folders):
     """Join the clips in these folders, in order. Returns the new video, which goes in the first folder."""
-    clips = [clip for folder in folders for clip in sorted(folder.glob("Clip *.mp4"))]
+    clips = [clip for folder in folders for clip in sorted(folder.glob("Clip *.mp4"), key=order)]
     if not clips:
         raise Problem("There are no clips in that folder.")
     if len({picture(clip) for clip in clips}) > 1:
