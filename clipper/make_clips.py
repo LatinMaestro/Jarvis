@@ -1,5 +1,6 @@
 """Find every "Jarvis, clip that", or grab, record, save and so on, in a finished recording, and cut out the moment before each one."""
 
+import math
 import os
 import re
 import subprocess
@@ -22,10 +23,12 @@ AFTER = 3 * RATE  # What is said after "Jarvis, clip" can hold the length: "the 
 BLOCK = 300 * RATE
 QUIET = 0.003
 SPOT_THRESHOLD = 0.2  # From here on, something may be a request, so the reader has a listen too.
-# Low, because a false clip is easier to delete than a missed one is to find.
-HEARD_THRESHOLD = 0.35
-# The reader only knows "clip" for certain, so it can add a request that the detector doubts, but never reject one.
-READER_THRESHOLD = 0.9
+# Both models then decide together. The detector counts for more, because the reader knows "clip" best of all the words.
+# The limit is on the low side, because a false clip is easier to delete than a missed one is to find.
+READER_WEIGHT = 0.5
+REQUEST_LIMIT = -0.5
+READS = range(-1, 5)  # The looks around a possible request that the reader listens to.
+REACH = AFTER + READS[-1] * STEP
 USUAL_SECONDS = 30
 EXTRA_SECONDS = 1  # Lets the person finish talking.
 # The lengths the reader can tell apart, in seconds. None means that nobody said a length.
@@ -88,17 +91,17 @@ class Finder:
         self._detector = detector
         self._reader = reader
         self._pool = pool
-        self._sound = np.zeros(WINDOW + AFTER, np.float32)  # Silence before the start, so that every window is full.
+        self._sound = np.zeros(WINDOW + REACH, np.float32)  # Silence before the start, so that every window is full.
         self._offset = -len(self._sound)  # Where `_sound` starts in the recording.
         self._scores = [0.0]
         self._next = 0  # Skip windows that end before this, because they hold a request that was already found.
 
     def feed(self, samples, last=False):
         """Return the requests in the next piece of sound."""
-        extra = np.zeros(AFTER + STEP if last else 0, np.float32)
+        extra = np.zeros(REACH + STEP if last else 0, np.float32)
         self._sound = np.concatenate([self._sound, samples.astype(np.float32) / 32768, extra])
-        first = WINDOW + AFTER
-        ends = range(first, len(self._sound) - AFTER + 1, STEP)
+        first = WINDOW + REACH
+        ends = range(first, len(self._sound) - REACH + 1, STEP)
         scores = self._scores[-1:] + list(self._pool.map(self._score, ends))
         # Two looks in a row must agree, which removes most false alarms.
         both = [min(pair) for pair in zip(scores, scores[1:])]
@@ -106,8 +109,10 @@ class Finder:
         for i, end in enumerate(ends):
             if both[i] <= SPOT_THRESHOLD or self._offset + end < self._next:
                 continue
-            sure, seconds, audio = self._read(end)
-            if max(both[i : i + 3]) >= HEARD_THRESHOLD or sure >= READER_THRESHOLD:
+            reads = list(self._pool.map(self._read, (end + look * STEP for look in READS)))
+            sure = np.mean(sorted(read[0] for read in reads)[-3:])
+            if logit(max(both[i : i + 3])) + READER_WEIGHT * logit(sure) >= REQUEST_LIMIT:
+                _, seconds, audio = reads[READS.index(0)]
                 self._next = self._offset + end + WINDOW
                 found.append(Request((self._offset + end) / RATE, seconds, audio))
         self._scores = scores
@@ -126,6 +131,12 @@ class Finder:
         window = self._sound[end - WINDOW : end + AFTER]
         lengths, audio, sure = self._reader.run(None, {"audio": window[None]})
         return float(sure[0]), choose_length(lengths[0]), bool(audio[0] > 0.5)
+
+
+def logit(chance):
+    """Put a chance on a scale where evidence adds up: 0 is fifty-fifty, and there is no top or bottom."""
+    chance = min(max(chance, 0.004), 0.996)
+    return math.log(chance / (1 - chance))
 
 
 def choose_length(chances):
