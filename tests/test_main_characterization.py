@@ -19,6 +19,7 @@ EXPECTED_COMMANDS = {
     "auto_import_status": ("auto_import_status", ()),
     "backfill_hero_dht": ("backfill_hero_dht_cmd", ("mr_backfill_hero_dht",)),
     "browse_games": ("browse_games", ()),
+    "clips_welcome": ("clips_welcome", ()),
     "delete_game": ("delete_game", ()),
     "edit_game": ("edit_game", ()),
     "fairness_debug": ("fairness_debug", ()),
