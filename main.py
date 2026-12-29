@@ -147,6 +147,7 @@ from jarvis.stats.team_role_bans import (
 from jarvis.stats.top3 import load_human_match_rows as _load_top3_human_match_rows
 from jarvis.stats.top3_base import build_top3_base
 from jarvis.stats.top3_reports import _top3_more_prepare_payload
+from jarvis import youtube_clips
 from rivalsmeta_adapter import (
     RIVALSMETA_API_BASE,
     fetch_rivalsmeta_player_history,
@@ -190,6 +191,9 @@ def _allow_command_hero_cache_refresh() -> bool:
 _prepare_sqlite_db_file(DB_PATH, DB_SEED_PATH)
 
 conn, c = open_sqlite_connection(DB_PATH)
+
+# New YouTube uploads -> Discord (!youtube_connect, !youtube_status)
+_YOUTUBE_CLIPS = youtube_clips.setup(bot, conn)
 
 
 # =========================
@@ -19146,6 +19150,8 @@ async def helpme(ctx):
             [
                 ("!mr_cleanup_orphans",
                  "Clean orphaned rows in convenience tables."),
+                ("!youtube_connect / !youtube_status",
+                 "New YouTube videos."),
                 ("!helpme",
                  "Show this command guide."),
             ],
@@ -19207,7 +19213,8 @@ async def on_ready():
     except Exception as e:
         print("Startup init warning:", repr(e))
 
-    # Background polling is disabled; use !auto_import_run manually after sessions.
+    # Match-import polling is disabled; use !auto_import_run manually after sessions.
+    _YOUTUBE_CLIPS.start()
 
     print(f"Logged in as {bot.user}")
     print("Marvel Rivals Stats Bot ready for action!")

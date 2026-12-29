@@ -86,3 +86,12 @@ The bot now automatically runs `!run_all_stats` after a successful `!auto_import
 - Leave background auto-import off. The intended workflow is to run `!auto_import_run` manually after a session.
 - Use `!auto_import_run refresh` only when you specifically want to queue API-side roster refreshes first.
 - If you suspect missed games during early testing, run `!auto_import_run days=7`. Use `reset_cursor` only for recovery/testing.
+
+## New YouTube videos in Discord
+
+Jarvis can post every new video on a YouTube channel, unlisted ones included, in a `clips` channel. An administrator types `!youtube_connect` and follows the buttons; `!youtube_status` shows whether it is working.
+
+- It needs an OAuth client of type **Desktop app** from a Google Cloud project with the **YouTube Data API v3** enabled. The Google account must own the YouTube channel.
+- Use a **Personal** project (<https://console.cloud.google.com/auth/overview/personal>). Sign-ins for an External app in Testing stop working after seven days.
+- The keys and the sign-in are entered in Discord and stored in the SQLite database on the Railway volume. Never commit that live database.
+- Private videos and drafts are posted once they become unlisted or public.

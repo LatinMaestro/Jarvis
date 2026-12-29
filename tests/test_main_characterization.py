@@ -89,6 +89,8 @@ EXPECTED_COMMANDS = {
     "undelete_match": ("undelete_match", ()),
     "undo_last_game": ("undo_last_game", ()),
     "win_matrix": ("win_matrix", ()),
+    "youtube_connect": ("youtube_connect", ()),
+    "youtube_status": ("youtube_status", ()),
 }
 
 # Existing duplicate definitions whose final declaration currently wins.
