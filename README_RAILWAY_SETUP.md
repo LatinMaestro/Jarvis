@@ -95,3 +95,4 @@ Jarvis can post every new video on a YouTube channel, unlisted ones included, in
 - Use a **Personal** project (<https://console.cloud.google.com/auth/overview/personal>). Sign-ins for an External app in Testing stop working after seven days.
 - The keys and the sign-in are entered in Discord and stored in the SQLite database on the Railway volume. Never commit that live database.
 - Private videos and drafts are posted once they become unlisted or public.
+- `!clips_welcome` posts (or updates) a welcome message with a **Become an editor** button. The email someone enters goes to the administrator who ran the command, by direct message, and isn't stored. YouTube has no API for channel invites, so that person sends the invite in YouTube Studio.

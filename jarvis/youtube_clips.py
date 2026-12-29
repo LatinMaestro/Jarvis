@@ -374,12 +374,49 @@ class Announcer:
         self.loop = tasks.loop(minutes=POLL_MINUTES)(self.tick)
 
     def start(self):
+        # Keeps the button on an older welcome post working after a restart.
+        self.bot.add_view(WelcomeView(self))
         if not self.loop.is_running():
             self.loop.start()
 
     async def discord_channel(self):
         channel_id = int(self.store.get("discord_channel_id"))
         return self.bot.get_channel(channel_id) or await self.bot.fetch_channel(channel_id)
+
+    async def post_welcome(self, admin_id):
+        """Post or update the welcome message. Editor requests go to admin_id."""
+        channel = await self.discord_channel()
+        text = welcome_text(self.store.get("channel_title"), self.store.get("channel_id"))
+        view = WelcomeView(self)
+        message = None
+        if self.store.get("welcome_message_id"):
+            try:
+                message = await channel.fetch_message(int(self.store.get("welcome_message_id")))
+                await message.edit(content=text, view=view)
+            except discord.NotFound:
+                message = None
+        if message is None:
+            message = await channel.send(text, view=view)
+        self.store.set(welcome_message_id=message.id, editor_admin_id=admin_id)
+        try:
+            await message.pin()
+        except discord.HTTPException:
+            pass  # Pinning is only a nicety and needs an extra permission.
+        return message
+
+    async def send_editor_request(self, user, email):
+        """Pass one request privately to the admin. The email isn't stored."""
+        admin_id = int(self.store.get("editor_admin_id"))
+        admin = self.bot.get_user(admin_id) or await self.bot.fetch_user(admin_id)
+        title = discord.utils.escape_markdown(self.store.get("channel_title"))
+        name = discord.utils.escape_markdown(user.display_name)
+        await admin.send(
+            f"✋ **{name}** ({user.mention}) would like to be an editor on **{title}**.\n"
+            f"Email: `{email}`\n"
+            f"To invite them, open <https://studio.youtube.com/channel/{self.store.get('channel_id')}>, "
+            "then **Settings**, **Permissions**, **Invite**. Paste the email, choose **Editor** and save.",
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
 
     async def tick(self):
         """One check. Never raises, so the loop keeps running."""
@@ -581,6 +618,63 @@ class ConnectView(discord.ui.View):
         await send_sign_in(interaction, self.announcer, self.discord_channel_id)
 
 
+def welcome_text(channel_title, channel_id):
+    title = discord.utils.escape_markdown(channel_title)
+    return (
+        "# 🎬 Welcome to Clips\n"
+        f"Jarvis posts every unlisted or public video here as it's uploaded to the "
+        f"**{title}** YouTube channel:\n"
+        f"https://www.youtube.com/channel/{channel_id}\n\n"
+        "**Want to upload your own clips?**\n"
+        "Press the button below and enter your Google account email to be added as an "
+        "editor on our shared channel. Only the channel's admin will see your email."
+    )
+
+
+class EditorRequestModal(discord.ui.Modal, title="Become an editor"):
+    email = discord.ui.TextInput(
+        label="Your Google account email", placeholder="you@gmail.com", max_length=254
+    )
+
+    def __init__(self, announcer):
+        super().__init__()
+        self.announcer = announcer
+
+    async def on_submit(self, interaction):
+        email = str(self.email).strip()
+        if not re.fullmatch(r"[^\s@`<>]+@[^\s@`<>]+\.[^\s@`<>]+", email):
+            await interaction.response.send_message(
+                "That doesn't look like an email address. Please press the button and try again.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            await self.announcer.send_editor_request(interaction.user, email)
+            message = (
+                "✅ Sent to the channel's admin. Once they invite you, look for an email "
+                "from YouTube and accept it to start uploading."
+            )
+        except (discord.HTTPException, TypeError) as exc:
+            print("YouTube clips: could not pass on an editor request:", type(exc).__name__)
+            message = "❌ I couldn't reach the channel's admin. Please message them yourself."
+        await interaction.followup.send(message, ephemeral=True)
+
+
+class WelcomeView(discord.ui.View):
+    def __init__(self, announcer):
+        super().__init__(timeout=None)
+        self.announcer = announcer
+
+    @discord.ui.button(
+        label="Become an editor",
+        style=discord.ButtonStyle.primary,
+        custom_id="youtube_clips:become_editor",
+    )
+    async def become_editor(self, interaction, _button):
+        await interaction.response.send_modal(EditorRequestModal(self.announcer))
+
+
 async def find_or_create_channel(guild):
     for channel in guild.text_channels:
         if channel.name == DEFAULT_CHANNEL_NAME:
@@ -630,6 +724,25 @@ def setup(bot, conn):
             return
         print("YouTube clips: !youtube_connect failed:", repr(error))
         await ctx.send("Something went wrong. Please try `!youtube_connect` again.")
+
+    @bot.command(name="clips_welcome")
+    async def clips_welcome(ctx):
+        if not is_admin(ctx):
+            await ctx.send("Only a server administrator can post the clips welcome message.")
+            return
+        if not announcer.store.get("channel_id"):
+            await ctx.send("Please connect YouTube first with `!youtube_connect`.")
+            return
+        try:
+            message = await announcer.post_welcome(ctx.author.id)
+        except discord.HTTPException as exc:
+            print("YouTube clips: welcome post failed:", repr(exc))
+            await ctx.send("I couldn't post in the clips channel. Please check I'm allowed to.")
+            return
+        await ctx.send(
+            f"✅ The welcome message is up: {message.jump_url}\n"
+            "I'll send editor requests to you in a direct message."
+        )
 
     @bot.command(name="youtube_status")
     async def youtube_status(ctx):

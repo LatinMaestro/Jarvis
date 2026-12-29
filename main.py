@@ -19150,8 +19150,8 @@ async def helpme(ctx):
             [
                 ("!mr_cleanup_orphans",
                  "Clean orphaned rows in convenience tables."),
-                ("!youtube_connect / !youtube_status",
-                 "New YouTube videos."),
+                ("!youtube_connect / !youtube_status / !clips_welcome",
+                 "YouTube."),
                 ("!helpme",
                  "Show this command guide."),
             ],

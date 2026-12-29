@@ -104,15 +104,42 @@ class FakeGoogle:
         return web.json_response(body)
 
 
+def not_found():
+    return discord.NotFound(SimpleNamespace(status=404, reason="gone"), "gone")
+
+
+class FakeMessage:
+    def __init__(self, message_id, content):
+        self.id = message_id
+        self.content = content
+        self.jump_url = f"https://discord.test/{message_id}"
+        self.pinned = False
+
+    async def edit(self, content, view):
+        self.content = content
+
+    async def pin(self):
+        self.pinned = True
+
+
 class FakeChannel:
     def __init__(self):
         self.sent = []
         self.fail = False
+        self.messages = {}
+
+    async def fetch_message(self, message_id):
+        if message_id not in self.messages:
+            raise not_found()
+        return self.messages[message_id]
 
     async def send(self, text, **_kwargs):
         if self.fail:
             raise RuntimeError("discord is down")
         self.sent.append(text)
+        message = FakeMessage(len(self.sent), text)
+        self.messages[message.id] = message
+        return message
 
 
 class AnnouncerTests(unittest.IsolatedAsyncioTestCase):
@@ -126,7 +153,14 @@ class AnnouncerTests(unittest.IsolatedAsyncioTestCase):
         self.announcer.store.set(client_id=CLIENT_ID, client_secret="secret")
 
     def new_announcer(self):
-        return yc.Announcer(SimpleNamespace(get_channel=lambda _id: self.channel), self.conn)
+        self.admin = FakeChannel()
+        self.views = []
+        bot = SimpleNamespace(
+            get_channel=lambda _id: self.channel,
+            get_user=lambda user_id: self.admin if user_id == 7 else None,
+            add_view=self.views.append,
+        )
+        return yc.Announcer(bot, self.conn)
 
     async def connect(self):
         return await self.announcer.connect("code", "verifier", 42)
@@ -235,10 +269,56 @@ class AnnouncerTests(unittest.IsolatedAsyncioTestCase):
         await self.connect()
         self.assertEqual(await self.tick(), [])
 
+    async def test_welcome_is_posted_pinned_and_updated_in_place(self):
+        await self.connect()
+        first = await self.announcer.post_welcome(7)
+        self.assertIn("https://www.youtube.com/channel/UC1", first.content)
+        self.assertTrue(first.pinned)
+        self.assertIs(await self.announcer.post_welcome(7), first)
+        self.assertEqual(len(self.channel.sent), 1)
+        self.channel.messages.clear()
+        await self.announcer.post_welcome(7)
+        self.assertEqual(len(self.channel.sent), 2)
+
+    async def submit_email(self, email):
+        replies = []
+
+        async def reply(text=None, **kwargs):
+            if text:
+                self.assertTrue(kwargs["ephemeral"])
+                replies.append(text)
+
+        interaction = SimpleNamespace(
+            user=SimpleNamespace(display_name="Sam", mention="<@9>"),
+            response=SimpleNamespace(send_message=reply, defer=reply),
+            followup=SimpleNamespace(send=reply),
+        )
+        modal = yc.EditorRequestModal(self.announcer)
+        modal.email._value = email
+        await modal.on_submit(interaction)
+        return replies
+
+    async def test_editor_email_goes_only_to_the_admin(self):
+        await self.connect()
+        await self.announcer.post_welcome(7)
+        self.channel.sent.clear()
+        self.assertIn("✅", (await self.submit_email(" sam@example.com "))[0])
+        self.assertIn("sam@example.com", self.admin.sent[0])
+        self.assertIn("studio.youtube.com/channel/UC1", self.admin.sent[0])
+        self.assertEqual(self.channel.sent, [])
+        self.assertNotIn("sam@example.com", "\n".join(self.conn.iterdump()))
+
+    async def test_bad_email_is_refused(self):
+        await self.connect()
+        await self.announcer.post_welcome(7)
+        self.assertIn("doesn't look like", (await self.submit_email("sam at example"))[0])
+        self.assertEqual(self.admin.sent, [])
+
     async def test_loop_starts_and_views_build_within_discord_limits(self):
         self.announcer.start()
         self.announcer.start()
         self.assertTrue(self.announcer.loop.is_running())
+        self.assertTrue(self.views[0].is_persistent())
         self.announcer.loop.cancel()
         view = yc.SignInView(self.announcer, 42)
         url = next(item.url for item in view.children if item.url)
@@ -247,6 +327,7 @@ class AnnouncerTests(unittest.IsolatedAsyncioTestCase):
         for modal in (
             yc.KeysModal(self.announcer, 42),
             yc.AddressModal(self.announcer, 42, "state", "verifier"),
+            yc.EditorRequestModal(self.announcer),
         ):
             for item in modal.to_dict()["components"]:
                 self.assertLessEqual(len(item["components"][0]["label"]), 45)
